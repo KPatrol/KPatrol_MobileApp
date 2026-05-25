@@ -117,6 +117,33 @@ export function useAuth() {
     initAuth();
   }, []);
 
+  // Listen for 401/403 dispatched by apiFetch — try refresh, fall back to logout.
+  // Without this, the only signal of a dead access token was a wall of 401s in
+  // DevTools while the UI showed "no robots" forever.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let inFlight = false;
+    const handler = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const refreshToken =
+          localStorage.getItem('refreshToken') ?? sessionStorage.getItem('refreshToken');
+        if (refreshToken) {
+          const ok = await refreshAccessToken(refreshToken);
+          if (!ok) await logout();
+        } else {
+          await logout();
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+    window.addEventListener('kpatrol:unauthorized', handler);
+    return () => window.removeEventListener('kpatrol:unauthorized', handler);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Refresh access token
   const refreshAccessToken = async (refreshToken: string): Promise<boolean> => {
     try {

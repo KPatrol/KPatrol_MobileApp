@@ -97,3 +97,13 @@ export async function getStreamInfo(): Promise<StreamInfo | null> {
     return null;
   }
 }
+
+// Append the short-lived stream JWT to an MJPEG/snapshot URL. When the token is
+// missing we still return the bare URL — the Pi's @require_stream_token guard
+// will reject it with 401, which the UI surfaces as a stream error rather than
+// silently showing a stale frame.
+export function appendStreamToken(url: string, token: string | null | undefined): string {
+  if (!url || !token) return url;
+  const separator = url.includes('?') ? '&' : '?';
+  return `${url}${separator}token=${encodeURIComponent(token)}`;
+}

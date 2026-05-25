@@ -40,7 +40,13 @@ export function PatrolRouteView() {
     deleteRoute,
   } = usePatrolRouteStore();
 
-  const { gpsData, sendNavCommand, isConnected, isRobotOnline } = useMQTT();
+  const { gpsData, imuData, sendNavCommand, isConnected, isRobotOnline } = useMQTT();
+  // V5.13: BNO08x reports yaw in ENU math convention (0=East, CCW). The map
+  // marker uses compass convention (0=North, CW), same as AttitudeHUD —
+  // convert once here so the arrow points the way the robot is actually
+  // facing in the real world.
+  const rawYaw = imuData?.yaw ?? 0;
+  const heading = (((90 - rawYaw) % 360) + 360) % 360;
   const [routeName, setRouteName] = useState('');
   const [running, setRunning] = useState(false);
 
@@ -56,7 +62,10 @@ export function PatrolRouteView() {
   };
 
   const handleStop = () => {
-    sendNavCommand('idle', {});
+    // V5.15c2: 'idle' is not in Pi's nav_command alias map → was silently
+    // ignored. The actual stop verb is 'MANUAL', which set_mode() accepts
+    // and stops the motors via handle_nav_command's standard path.
+    sendNavCommand('MANUAL', {});
     setRunning(false);
   };
 
@@ -112,7 +121,7 @@ export function PatrolRouteView() {
               )}
             >
               <Satellite className="w-3 h-3" />
-              {gpsOk ? `GPS · ${sats} sats` : 'GPS Offline'}
+              {gpsOk ? `GPS · ${sats} vệ tinh` : 'GPS mất kết nối'}
             </span>
           </div>
         </div>
@@ -125,12 +134,13 @@ export function PatrolRouteView() {
           <div className="flex-1 min-h-0 w-full overflow-hidden">
             <PhenikaaMap
               gpsData={gpsData}
+              heading={heading}
               waypoints={current}
               onMapClick={(lat, lng) => addWaypoint(lat, lng)}
               onWaypointDragEnd={updateWaypoint}
               onWaypointDelete={removeWaypoint}
               showRoadNetwork
-              followRobot={false}
+              followRobot
               height="100%"
             />
           </div>
@@ -332,7 +342,7 @@ export function PatrolRouteView() {
                     <button onClick={() => loadRoute(r.id)} className="flex-1 text-left min-w-0">
                       <div className="text-sm text-white truncate font-medium">{r.name}</div>
                       <div className="text-[10px] uppercase tracking-wider font-bold text-slate-500 font-mono tabular-nums">
-                        {r.waypoints.length} điểm · {r.loop ? 'LOOP' : 'ONE-SHOT'}
+                        {r.waypoints.length} điểm · {r.loop ? 'VÒNG LẶP' : 'MỘT LẦN'}
                       </div>
                     </button>
                     <button

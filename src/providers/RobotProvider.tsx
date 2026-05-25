@@ -76,9 +76,9 @@ export function RobotProvider({ children }: { children: ReactNode }) {
 
   // Sync auth token + load robots in a single effect. Must run together so the
   // module-scope _authToken inside api.ts is set BEFORE robotsApi.getAll fires;
-  // otherwise the first request after login goes out with no Bearer header,
-  // the backend returns [] (no 401 — auth guard sees no token, scoping returns
-  // empty list), and the UI shows "no robots" until the user reloads.
+  // otherwise the first request after login goes out with no Bearer header and
+  // the JwtAuthGuard returns 401 — apiFetch then swallows it and getAll falls
+  // back to [], hiding the auth failure behind an empty "no robots" UI.
   useEffect(() => {
     if (!isAuthenticated || !token) {
       setAuthToken(null);

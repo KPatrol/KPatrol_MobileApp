@@ -103,8 +103,8 @@ function CoveragePanel() {
         startLabel="Bắt đầu phủ vùng"
         active={isActive}
         canDispatch={canDispatch}
-        onStart={() => sendNavCommand('auto_free_coverage_start')}
-        onStop={() => sendNavCommand('manual')}
+        onStart={() => sendNavCommand('AUTO_FREE_COVERAGE')}
+        onStop={() => sendNavCommand('MANUAL')}
         onEmergency={() => emergencyStop()}
         accentBtn="from-cyan-500 to-cyan-600"
       />
@@ -142,8 +142,8 @@ function LineFollowPanel() {
         startLabel="Bắt đầu bám line"
         active={isActive}
         canDispatch={canDispatch}
-        onStart={() => sendNavCommand('auto_line_follow_start')}
-        onStop={() => sendNavCommand('manual')}
+        onStart={() => sendNavCommand('AUTO_LINE_FOLLOW')}
+        onStop={() => sendNavCommand('MANUAL')}
         onEmergency={() => emergencyStop()}
         accentBtn="from-violet-500 to-violet-600"
       />

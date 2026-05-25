@@ -57,7 +57,7 @@ export interface CameraSettings {
 
 export interface RobotStatus {
   isConnected: boolean;
-  batteryLevel: number;
+  batteryLevel: number | null;
   speed: number;
   temperature: number;
   cpuUsage: number;
@@ -181,7 +181,7 @@ export const useRobotStore = create<RobotStore>()(
       
       // Status
       isConnected: false,
-      batteryLevel: 85,
+      batteryLevel: null,
       speed: 0,
       temperature: 42,
       cpuUsage: 35,

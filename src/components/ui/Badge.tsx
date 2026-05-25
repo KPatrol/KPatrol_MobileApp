@@ -62,7 +62,7 @@ export const StatusBadge = forwardRef<HTMLSpanElement, StatusBadgeProps>(
         text: 'text-status-offline',
         border: 'border-status-offline/30',
         dot: 'bg-status-offline',
-        label: 'Ngoại tuyến',
+        label: 'Mất kết nối',
       },
       warning: {
         bg: 'bg-status-warning/20',

@@ -39,7 +39,8 @@ import { useAuthContext } from '@/providers/AuthProvider';
 import { MQTT_CONFIG } from '@/lib/mqtt-config';
 import { ROBOT_SERIAL } from '@/lib/api';
 
-const SUPPORT_EMAIL = 'khoa.vu@alphaasimov.com';
+const SUPPORT_EMAIL =
+  process.env.NEXT_PUBLIC_SUPPORT_EMAIL ?? 'khoa.vu@alphaasimov.com';
 
 type Tone = 'cyan' | 'purple' | 'orange' | 'emerald' | 'red' | 'amber';
 
@@ -245,7 +246,7 @@ export function SettingsView() {
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-[10px] uppercase tracking-widest text-cyan-400/80 font-bold mb-0.5">
-              Operator Profile
+              Hồ sơ vận hành
             </p>
             <h3 className="text-base md:text-lg font-bold text-white truncate">{displayName}</h3>
             <p className="text-xs md:text-sm text-slate-400 truncate font-mono">{displayEmail}</p>
@@ -264,7 +265,7 @@ export function SettingsView() {
                     mqtt.isRobotOnline ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
                   )}
                 />
-                {mqtt.isRobotOnline ? 'Robot Online' : 'Robot Offline'}
+                {mqtt.isRobotOnline ? 'Robot trực tuyến' : 'Robot mất kết nối'}
               </span>
             </div>
           </div>
@@ -291,7 +292,7 @@ export function SettingsView() {
           <SettingRow
             label="Trạng thái Robot"
             status={mqtt.isRobotOnline ? 'connected' : 'error'}
-            value={mqtt.isRobotOnline ? 'Online' : 'Offline'}
+            value={mqtt.isRobotOnline ? 'Trực tuyến' : 'Mất kết nối'}
           />
           <SettingRow
             label="Tự động kết nối lại"
@@ -483,7 +484,7 @@ export function SettingsView() {
               className="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-slate-800/60 border border-slate-700/60 text-slate-200 font-bold uppercase tracking-wider text-xs hover:bg-slate-700/60 hover:border-cyan-500/40 transition-all"
             >
               <Download className="w-4 h-4" />
-              Export
+              Xuất dữ liệu
             </button>
             <button
               onClick={() => {

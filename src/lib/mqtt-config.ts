@@ -446,6 +446,25 @@ export interface GPSData {
   fix_type?: number;           // GSA fix type
   timestamp_ms?: number;       // Pi-side wall clock at last NMEA update
   timestamp?: number;          // alias used by some downstream code
+  hasFix?: boolean;            // true when a usable position is available
+  // V5.12: hybrid hardware/network position resolution. Pi publishes
+  // ``source`` = 'hardware' when the NEO-6M has a satellite fix, or
+  // 'network' when it fell back to IP-geolocation. The network_*
+  // fields are populated only on the network path so the dashboard
+  // can show "Mạng · Hanoi, Vietnam" instead of pretending it's GPS.
+  source?: 'hardware' | 'network' | 'none';
+  // V5.13 network resolver tier — 'manual' (env override, sub-meter),
+  // 'wifi' (BeaconDB triangulation), or 'ip' (city-block fallback).
+  network_tier?: 'manual' | 'wifi' | 'ip';
+  // Reported horizontal accuracy in metres (best estimate from the resolver).
+  network_accuracy_m?: number;
+  // Number of WiFi APs used for triangulation (only set when tier=='wifi').
+  network_ap_count?: number;
+  network_city?: string;
+  network_country?: string;
+  network_country_code?: string;
+  network_public_ip?: string;
+  network_fetched_at_ms?: number;
 }
 
 // ── V10: AI Anomaly Detection ────────────────────────────────────────────────

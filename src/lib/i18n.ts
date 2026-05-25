@@ -29,7 +29,7 @@ const DICTS = {
   vi: {
     common: {
       online:     'Đang hoạt động',
-      offline:    'Ngoại tuyến',
+      offline:    'Mất kết nối',
       loading:    'Đang tải…',
       save:       'Lưu',
       cancel:     'Huỷ',
