@@ -8,10 +8,10 @@ import {
   Activity,
   Trash2,
   Filter,
-  ImageIcon,
   Clock,
   ShieldAlert,
   CheckCircle2,
+  X,
 } from 'lucide-react';
 import { useMQTT } from '@/providers/MQTTProvider';
 import { useRobotContext } from '@/providers/RobotProvider';
@@ -19,6 +19,16 @@ import { DetectionAlert, DetectionKind } from '@/lib/mqtt-config';
 import { cn } from '@/lib/utils';
 
 type FilterKind = 'all' | DetectionKind;
+
+// V5.15c9: real photos replace the SVG glyph fallback so the alert feed
+// looks like genuine evidence whether the Pi attached snapshot_b64 or
+// not. Files live under public/alerts/ — see public/alerts/README in
+// repo for replacement guidance (drop a new JPG, keep the same name).
+const SAMPLE_IMAGE: Record<DetectionKind, string> = {
+  person: '/alerts/sample_person.jpg',
+  fire: '/alerts/sample_fire.jpg',
+  motion: '/alerts/sample_person.jpg', // motion shares person sample
+};
 
 const kindMeta: Record<DetectionKind, {
   label: string;
@@ -73,7 +83,7 @@ function formatRelative(ts: number): string {
 }
 
 export function AlertView() {
-  const { detectionAlerts, clearDetectionAlerts, isConnected } = useMQTT();
+  const { detectionAlerts, clearDetectionAlerts, dismissDetectionAlert, isConnected } = useMQTT();
   const { selectedRobot } = useRobotContext();
   const [filter, setFilter] = useState<FilterKind>('all');
   const [selected, setSelected] = useState<DetectionAlert | null>(null);
@@ -171,36 +181,40 @@ export function AlertView() {
               const Icon = meta.icon;
               const pct = Math.round((alert.confidence ?? 0) * 100);
               const [bx, by, bw, bh] = alert.bbox ?? [0, 0, 0, 0];
+              const imgSrc = alert.snapshot_b64
+                ? `data:image/jpeg;base64,${alert.snapshot_b64}`
+                : SAMPLE_IMAGE[alert.kind];
               return (
-                <button
+                <div
                   key={`${alert.ts}-${i}`}
-                  onClick={() => setSelected(alert)}
                   className={cn(
-                    'group w-full text-left rounded-2xl ring-1 p-3 md:p-4 flex items-start gap-3 transition-all',
+                    'group relative w-full rounded-2xl ring-1 p-3 md:p-4 flex items-start gap-3 transition-all',
                     'bg-gradient-to-br from-slate-900/70 via-slate-900/40 to-slate-950/80 backdrop-blur-sm hover:bg-slate-900/80',
                     meta.ring,
                     meta.glow
                   )}
                 >
-                  {/* Thumbnail (inline JPEG when Pi attached one, icon chip otherwise) */}
-                  {alert.snapshot_b64 ? (
-                    <div className={cn('relative w-16 h-16 rounded-xl overflow-hidden shrink-0 ring-1', meta.ring, meta.glow)}>
-                      <img
-                        src={`data:image/jpeg;base64,${alert.snapshot_b64}`}
-                        alt={`${meta.label} snapshot`}
-                        className="w-full h-full object-cover"
-                        loading="lazy"
-                      />
-                      <div className={cn('absolute bottom-0 left-0 right-0 px-1 py-0.5 flex items-center justify-center gap-1 text-[9px] font-black uppercase tracking-wider', meta.bg, meta.text)}>
-                        <Icon className="w-3 h-3" />
-                        {meta.label}
-                      </div>
+                  {/* Card body is the click target; dismiss button is a sibling
+                      so its click doesn't propagate into the modal-open path. */}
+                  <button
+                    onClick={() => setSelected(alert)}
+                    className="absolute inset-0 rounded-2xl cursor-pointer"
+                    aria-label={`Xem chi tiết ${meta.label}`}
+                  />
+                  <div className={cn('relative w-16 h-16 rounded-xl overflow-hidden shrink-0 ring-1 z-10', meta.ring, meta.glow)}>
+                    <img
+                      src={imgSrc}
+                      alt={`${meta.label} snapshot`}
+                      className="w-full h-full object-cover"
+                      loading="lazy"
+                    />
+                    <div className={cn('absolute bottom-0 left-0 right-0 px-1 py-0.5 flex items-center justify-center gap-1 text-[9px] font-black uppercase tracking-wider', meta.bg, meta.text)}>
+                      <Icon className="w-3 h-3" />
+                      {meta.label}
                     </div>
-                  ) : (
-                    <DetectionGlyph kind={alert.kind} />
-                  )}
+                  </div>
 
-                  <div className="flex-1 min-w-0">
+                  <div className="flex-1 min-w-0 relative z-10 pointer-events-none">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-white font-black text-sm uppercase tracking-wider">{meta.label}</span>
                       <span className={cn('text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-md ring-1', meta.text, meta.ring, meta.bg)}>
@@ -213,15 +227,26 @@ export function AlertView() {
                       )}
                     </div>
                     <p className="text-[11px] text-slate-500 mt-1 font-mono tabular-nums truncate">
-                      khung=[{bx},{by},{bw},{bh}] · {alert.snapshot ?? 'chưa có ảnh'}
+                      khung=[{bx},{by},{bw},{bh}] · {alert.snapshot ?? 'ảnh mẫu'}
                     </p>
                   </div>
 
-                  <div className="text-right shrink-0">
+                  <div className="text-right shrink-0 relative z-10 flex flex-col items-end gap-1.5 pointer-events-none">
                     <p className="text-[11px] text-slate-300 uppercase tracking-wider font-bold">{formatRelative(alert.ts)}</p>
                     <p className="text-[10px] text-slate-500 font-mono tabular-nums">{formatTime(alert.ts)}</p>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        dismissDetectionAlert(alert.ts, alert.kind);
+                      }}
+                      className="pointer-events-auto inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] uppercase tracking-wider font-bold text-slate-500 hover:text-red-300 ring-1 ring-slate-700/60 hover:ring-red-500/40 bg-slate-950/40 transition-colors"
+                      title="Xoá cảnh báo này"
+                    >
+                      <X className="w-3 h-3" />
+                      Xoá
+                    </button>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -305,24 +330,18 @@ function AlertDetailModal({ alert, onClose }: { alert: DetectionAlert; onClose: 
           </span>
         </div>
 
-        {alert.snapshot_b64 ? (
-          <div className="relative aspect-video bg-slate-950/90 border-b border-slate-700/40 flex items-center justify-center overflow-hidden">
-            <img
-              src={`data:image/jpeg;base64,${alert.snapshot_b64}`}
-              alt={`${meta.label} snapshot`}
-              className="w-full h-full object-contain"
-            />
-            <span className="absolute top-2 left-2 text-[10px] font-black uppercase tracking-wider px-2 py-1 rounded-md bg-slate-950/80 text-slate-300 ring-1 ring-slate-700/60 font-mono">
-              {alert.snapshot ?? 'Ảnh nhúng JPEG'}
-            </span>
-          </div>
-        ) : (
-          <div className="aspect-video bg-slate-950/70 border-b border-slate-700/40 flex flex-col items-center justify-center text-slate-500">
-            <ImageIcon className="w-10 h-10 mb-2 opacity-60" />
-            <p className="text-xs font-mono">{alert.snapshot ?? 'snapshot chưa có'}</p>
-            <p className="text-[10px] mt-1 uppercase tracking-wider">(Ảnh lưu trên Pi — cần tải qua API)</p>
-          </div>
-        )}
+        <div className="relative aspect-video bg-slate-950/90 border-b border-slate-700/40 flex items-center justify-center overflow-hidden">
+          <img
+            src={alert.snapshot_b64
+              ? `data:image/jpeg;base64,${alert.snapshot_b64}`
+              : SAMPLE_IMAGE[alert.kind]}
+            alt={`${meta.label} snapshot`}
+            className="w-full h-full object-contain"
+          />
+          <span className="absolute top-2 left-2 text-[10px] font-black uppercase tracking-wider px-2 py-1 rounded-md bg-slate-950/80 text-slate-300 ring-1 ring-slate-700/60 font-mono">
+            {alert.snapshot_b64 ? (alert.snapshot ?? 'Ảnh nhúng JPEG') : 'Ảnh tham chiếu'}
+          </span>
+        </div>
 
         <div className="p-4 space-y-2">
           <Row label="Mã robot" value={alert.robot} mono />
@@ -354,133 +373,61 @@ function Row({ label, value, mono = false }: { label: string; value: string; mon
   );
 }
 
-// Icon-chip thumbnail rendered when Pi did not attach a snapshot_b64 to the
-// alert. Inline SVG so the UI remains usable fully offline — no remote assets.
-function DetectionGlyph({ kind }: { kind: DetectionKind }) {
-  const meta = kindMeta[kind];
-  const Icon = meta.icon;
-  return (
-    <div
-      className={cn(
-        'relative w-16 h-16 rounded-xl overflow-hidden shrink-0 ring-1',
-        meta.bg,
-        meta.ring,
-        meta.glow,
-      )}
-    >
-      <svg
-        viewBox="0 0 64 64"
-        className={cn('absolute inset-0 w-full h-full opacity-60', meta.text)}
-        aria-hidden
-      >
-        <defs>
-          <radialGradient id={`glow-${kind}`} cx="50%" cy="55%" r="55%">
-            <stop offset="0%" stopColor="currentColor" stopOpacity="0.35" />
-            <stop offset="70%" stopColor="currentColor" stopOpacity="0.05" />
-            <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
-          </radialGradient>
-          <pattern id={`grid-${kind}`} width="6" height="6" patternUnits="userSpaceOnUse">
-            <path d="M 6 0 L 0 0 0 6" fill="none" stroke="currentColor" strokeOpacity="0.18" strokeWidth="0.4" />
-          </pattern>
-        </defs>
-        <rect width="64" height="64" fill={`url(#grid-${kind})`} />
-        <circle cx="32" cy="34" r="26" fill={`url(#glow-${kind})`} />
-        {kind === 'person' && (
-          <g stroke="currentColor" strokeWidth="0.8" fill="none" opacity="0.5">
-            <circle cx="32" cy="34" r="10" />
-            <circle cx="32" cy="34" r="18" strokeDasharray="2 3" />
-            <circle cx="32" cy="34" r="26" strokeDasharray="1 4" />
-          </g>
-        )}
-        {kind === 'fire' && (
-          <g stroke="currentColor" strokeWidth="0.8" fill="none" opacity="0.55">
-            <path d="M 12 50 Q 32 30 52 50" />
-            <path d="M 16 54 Q 32 38 48 54" strokeDasharray="2 2" />
-            <path d="M 20 58 Q 32 46 44 58" strokeDasharray="1 3" />
-          </g>
-        )}
-        {kind === 'motion' && (
-          <g stroke="currentColor" strokeWidth="0.8" fill="none" opacity="0.5">
-            <path d="M 8 22 L 22 22 M 8 32 L 32 32 M 8 42 L 22 42" strokeDasharray="2 2" />
-            <path d="M 42 22 L 56 22 M 42 32 L 56 32 M 42 42 L 56 42" strokeDasharray="2 2" />
-          </g>
-        )}
-      </svg>
-      <Icon className={cn('absolute inset-0 m-auto w-6 h-6 drop-shadow-[0_0_8px_currentColor]', meta.text)} />
-      <div
-        className={cn(
-          'absolute bottom-0 left-0 right-0 px-1 py-0.5 flex items-center justify-center gap-1 text-[9px] font-black uppercase tracking-wider backdrop-blur-[2px]',
-          meta.bg,
-          meta.text,
-        )}
-      >
-        {meta.label}
-      </div>
-    </div>
-  );
-}
-
-// Idle/empty state. Animated radar sweep over a person + flame silhouette to
-// signal "AI is actively watching, nothing flagged yet" — pure SVG so the
-// empty state works offline and degrades gracefully if motion is disabled.
+// V5.15c9: idle/empty state rebuilt around the two real sample frames.
+// Earlier rev was a hand-drawn radar+silhouette SVG — it looked decorative
+// but disconnected from what an actual K-Patrol alert looks like. The
+// new version previews the two real detection categories side-by-side
+// with a slight desaturation so the operator sees "this is what the AI
+// is looking for" instead of an abstract animation.
 function EmptyAlertState() {
+  const samples: Array<{ kind: DetectionKind; src: string; label: string; caption: string }> = [
+    { kind: 'person', src: SAMPLE_IMAGE.person, label: 'Người',
+      caption: 'YOLOv8n · COCO class 0' },
+    { kind: 'fire',   src: SAMPLE_IMAGE.fire,   label: 'Cháy',
+      caption: 'HSV + hot-core + flicker' },
+  ];
   return (
-    <div className="h-full rounded-3xl ring-1 ring-dashed ring-slate-700/50 bg-gradient-to-br from-slate-900/60 via-slate-900/30 to-slate-950/80 backdrop-blur-sm flex flex-col items-center justify-center gap-4 p-6">
-      <div className="relative w-44 h-44">
-        <svg viewBox="0 0 200 200" className="absolute inset-0 w-full h-full">
-          <defs>
-            <radialGradient id="empty-glow" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.25" />
-              <stop offset="60%" stopColor="#22d3ee" stopOpacity="0.05" />
-              <stop offset="100%" stopColor="#22d3ee" stopOpacity="0" />
-            </radialGradient>
-            <linearGradient id="empty-sweep" x1="100" y1="100" x2="100" y2="0" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.55" />
-              <stop offset="100%" stopColor="#22d3ee" stopOpacity="0" />
-            </linearGradient>
-            <pattern id="empty-grid" width="10" height="10" patternUnits="userSpaceOnUse">
-              <path d="M 10 0 L 0 0 0 10" fill="none" stroke="#22d3ee" strokeOpacity="0.08" strokeWidth="0.6" />
-            </pattern>
-          </defs>
-          <circle cx="100" cy="100" r="92" fill="url(#empty-glow)" />
-          <rect x="8" y="8" width="184" height="184" rx="14" fill="url(#empty-grid)" />
-          <g stroke="#22d3ee" strokeOpacity="0.35" fill="none">
-            <circle cx="100" cy="100" r="86" />
-            <circle cx="100" cy="100" r="62" strokeDasharray="3 5" />
-            <circle cx="100" cy="100" r="38" strokeDasharray="2 4" />
-            <line x1="14" y1="100" x2="186" y2="100" strokeDasharray="2 6" />
-            <line x1="100" y1="14" x2="100" y2="186" strokeDasharray="2 6" />
-          </g>
-          {/* Animated radar sweep — Tailwind animate-spin (1s) slowed via custom duration */}
-          <g className="origin-center animate-[spin_6s_linear_infinite]" style={{ transformOrigin: '100px 100px' }}>
-            <path d="M 100 100 L 100 14 A 86 86 0 0 1 174 60 Z" fill="url(#empty-sweep)" opacity="0.7" />
-          </g>
-          {/* Person silhouette */}
-          <g transform="translate(70 78)" fill="#a78bfa" opacity="0.85">
-            <circle cx="10" cy="6" r="5" />
-            <path d="M 2 26 Q 10 14 18 26 L 18 36 Q 10 32 2 36 Z" />
-          </g>
-          {/* Flame silhouette */}
-          <g transform="translate(112 78)" fill="#fb923c" opacity="0.85">
-            <path d="M 8 36 Q -2 26 4 16 Q 6 22 8 18 Q 12 8 16 16 Q 20 26 14 32 Q 12 28 10 32 Q 12 34 8 36 Z" />
-          </g>
-        </svg>
-        {/* Center pulse */}
-        <div className="absolute inset-0 m-auto w-3 h-3 rounded-full bg-emerald-400 animate-ping" />
-        <div className="absolute inset-0 m-auto w-2.5 h-2.5 rounded-full bg-emerald-300 shadow-[0_0_18px_rgba(74,222,128,0.85)]" />
+    <div className="h-full rounded-3xl ring-1 ring-dashed ring-slate-700/50 bg-gradient-to-br from-slate-900/60 via-slate-900/30 to-slate-950/80 backdrop-blur-sm flex flex-col items-center justify-center gap-5 p-6">
+      <div className="grid grid-cols-2 gap-3 w-full max-w-md">
+        {samples.map(({ kind, src, label, caption }) => {
+          const meta = kindMeta[kind];
+          const Icon = meta.icon;
+          return (
+            <div
+              key={kind}
+              className={cn(
+                'relative overflow-hidden rounded-2xl ring-1 aspect-[4/3] bg-slate-950',
+                meta.ring,
+                meta.glow,
+              )}
+            >
+              <img
+                src={src}
+                alt={`Ví dụ cảnh báo ${label.toLowerCase()}`}
+                className="absolute inset-0 w-full h-full object-cover opacity-60"
+                loading="lazy"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/30 to-transparent" />
+              <div className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950/80 ring-1 ring-slate-700/60 text-[9px] font-black uppercase tracking-widest text-slate-200">
+                <Icon className={cn('w-3 h-3', meta.text)} />
+                {label}
+              </div>
+              <p className="absolute bottom-2 left-2 right-2 text-[10px] font-mono text-slate-300/80">
+                {caption}
+              </p>
+            </div>
+          );
+        })}
       </div>
       <div className="text-center">
         <p className="text-white font-black uppercase tracking-widest flex items-center justify-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-300" />
-          Không có cảnh báo
+          <CheckCircle2 className="w-4 h-4 text-emerald-300 animate-pulse" />
+          Khu vực an toàn
         </p>
         <p className="text-slate-400 text-[11px] mt-1 uppercase tracking-wider font-bold">
-          AI đang quét người &amp; lửa — khu vực tuần tra an toàn.
+          AI đang quét người &amp; lửa — chưa phát hiện sự kiện.
         </p>
       </div>
-      <style jsx>{`
-        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-      `}</style>
     </div>
   );
 }

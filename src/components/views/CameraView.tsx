@@ -24,8 +24,10 @@ import {
 } from 'lucide-react';
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { cn } from '@/lib/utils';
-import { STREAM_CONFIG, StreamInfo, checkStreamHealth, getStreamInfo } from '@/lib/stream-config';
+import { STREAM_CONFIG, StreamInfo, checkStreamHealth, getStreamInfo, appendStreamToken } from '@/lib/stream-config';
 import { useAppMode } from '@/providers/AppModeProvider';
+import { useRobotContext } from '@/providers/RobotProvider';
+import { useStreamToken } from '@/hooks/useStreamToken';
 
 type CameraQuality = '480p' | '720p' | '1080p';
 type CameraMode = 'normal' | 'night' | 'thermal';
@@ -52,6 +54,11 @@ export function CameraView() {
   const reconnectRef = useRef<NodeJS.Timeout | null>(null);
   const [streamKey, setStreamKey] = useState(Date.now());
 
+  // Short-lived stream JWT auto-refreshed by the hook ~10s before its 60s TTL.
+  // Without a selected robot the token stays null and the Pi rejects with 401.
+  const { selectedRobot } = useRobotContext();
+  const { token: streamToken, refresh: refreshStreamToken } = useStreamToken(selectedRobot?.id);
+
   const getStreamUrl = useCallback(() => {
     // Fall back to the public URL when LAN host is unset; otherwise the
     // <img> renders broken when the local toggle is on but no env var
@@ -59,8 +66,8 @@ export function CameraView() {
     const baseUrl = useLocalStream && STREAM_CONFIG.localStreamUrl
       ? STREAM_CONFIG.localStreamUrl
       : STREAM_CONFIG.streamUrl;
-    return `${baseUrl}?t=${streamKey}`;
-  }, [useLocalStream, streamKey]);
+    return appendStreamToken(`${baseUrl}?t=${streamKey}`, streamToken);
+  }, [useLocalStream, streamKey, streamToken]);
 
   const checkHealth = useCallback(async () => {
     try {
@@ -111,8 +118,11 @@ export function CameraView() {
   }, []);
 
   const refreshStream = useCallback(() => {
+    // Rotate the token alongside the connection so a manual refresh doesn't
+    // reuse a near-expired JWT.
+    void refreshStreamToken();
     setStreamKey(Date.now());
-  }, []);
+  }, [refreshStreamToken]);
 
   const handleStreamError = useCallback(() => {
     setStreamError('Stream bị gián đoạn');
@@ -189,7 +199,7 @@ export function CameraView() {
       const snapshotUrl = useLocalStream && STREAM_CONFIG.localSnapshotUrl
         ? STREAM_CONFIG.localSnapshotUrl
         : STREAM_CONFIG.snapshotUrl;
-      const response = await fetch(`${snapshotUrl}?t=${Date.now()}`);
+      const response = await fetch(appendStreamToken(`${snapshotUrl}?t=${Date.now()}`, streamToken));
 
       if (response.ok) {
         const blob = await response.blob();
@@ -223,7 +233,7 @@ export function CameraView() {
   };
 
   const openStreamInNewTab = () => {
-    window.open(STREAM_CONFIG.streamUrl, '_blank');
+    window.open(appendStreamToken(STREAM_CONFIG.streamUrl, streamToken), '_blank');
   };
 
   const liveOk = isConnected && !streamError;
@@ -283,11 +293,16 @@ export function CameraView() {
               <div className="absolute inset-0 bg-gradient-to-br from-amber-500/20 via-red-500/20 to-purple-500/20 mix-blend-multiply pointer-events-none" />
             )}
 
-            {/* Corner markers (HUD reticle) */}
-            <div className="absolute top-3 left-3 w-6 h-6 border-l-2 border-t-2 border-cyan-400/60 pointer-events-none" />
-            <div className="absolute top-3 right-3 w-6 h-6 border-r-2 border-t-2 border-cyan-400/60 pointer-events-none" />
-            <div className="absolute bottom-3 left-3 w-6 h-6 border-l-2 border-b-2 border-cyan-400/60 pointer-events-none" />
-            <div className="absolute bottom-3 right-3 w-6 h-6 border-r-2 border-b-2 border-cyan-400/60 pointer-events-none" />
+            {/* V5.15c9: corner L-bracket reticles removed entirely.
+                User screenshots showed the LIVE / quality pills and the
+                ExternalLink / Settings / Maximize button cluster always
+                landing on top of the bracket strokes, no matter how far
+                we inset them. The cyan border on the outer frame already
+                conveys the HUD aesthetic — the reticles just added a
+                visual collision. Kept the gradient backdrops below so
+                pills stay readable over bright camera frames. */}
+            <div className="absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-slate-950/65 via-slate-950/20 to-transparent pointer-events-none" />
+            <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-slate-950/65 via-slate-950/20 to-transparent pointer-events-none" />
           </div>
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 bg-slate-950">
@@ -320,8 +335,9 @@ export function CameraView() {
           </div>
         )}
 
-        {/* Top Overlay HUD pills */}
-        <div className="absolute top-3 left-3 right-3 flex items-start justify-between z-10">
+        {/* Top Overlay HUD pills — inset to top-4/x-4 so they clear the
+            top corner reticles (positioned at top-2/x-2). */}
+        <div className="absolute top-4 left-4 right-4 flex items-start justify-between gap-2 z-10">
           <div className="flex items-center gap-2 flex-wrap">
             <div
               className={cn(
@@ -339,7 +355,7 @@ export function CameraView() {
                   liveOk ? 'bg-red-400 animate-pulse' : streamError ? 'bg-amber-400' : 'bg-slate-500'
                 )}
               />
-              {liveOk ? 'LIVE' : streamError ? 'Lỗi' : 'Offline'}
+              {liveOk ? 'TRỰC TIẾP' : streamError ? 'Lỗi' : 'Mất kết nối'}
             </div>
 
             {isConnected && (
@@ -402,9 +418,10 @@ export function CameraView() {
           </div>
         </div>
 
-        {/* Bottom Overlay HUD pills */}
+        {/* Bottom Overlay HUD pills — inset matches the top row to keep
+            the recording badge / zoom pill clear of the corner reticles. */}
         {isConnected && (
-          <div className="absolute bottom-3 left-3 right-3 flex items-end justify-between z-10">
+          <div className="absolute bottom-4 left-4 right-4 flex items-end justify-between gap-2 z-10">
             <div className="flex items-center gap-2">
               {isRecording && (
                 <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-red-500/20 ring-1 ring-red-500/60 text-red-100 font-bold backdrop-blur-md shadow-[0_0_18px_rgba(239,68,68,0.35)] animate-pulse">
@@ -447,9 +464,10 @@ export function CameraView() {
           </div>
         )}
 
-        {/* Settings Panel */}
+        {/* Settings Panel — anchored under the top pill row so the
+            settings cog doesn't overlap the corner reticle when opened. */}
         {showSettings && isConnected && (
-          <div className="absolute top-14 right-3 w-64 z-20 overflow-hidden rounded-2xl bg-slate-900/95 backdrop-blur-md border border-cyan-500/30 shadow-[0_8px_32px_rgba(0,0,0,0.7)]">
+          <div className="absolute top-16 right-4 w-64 z-20 overflow-hidden rounded-2xl bg-slate-900/95 backdrop-blur-md border border-cyan-500/30 shadow-[0_8px_32px_rgba(0,0,0,0.7)]">
             <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-400/50 to-transparent" />
             <div className="relative p-4">
               <p className="text-[10px] uppercase tracking-widest text-cyan-400/80 font-bold mb-1">
@@ -662,11 +680,11 @@ export function CameraView() {
                     liveOk ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
                   )}
                 />
-                {liveOk ? 'Online' : 'Offline'}
+                {liveOk ? 'Trực tuyến' : 'Mất kết nối'}
               </span>
             </div>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-sm">
-              <InfoTile label="Stream URL" value={useLocalStream ? 'Local Pi' : 'stream.khoavd.online'} mono />
+              <InfoTile label="URL luồng" value={useLocalStream ? 'Local Pi' : 'stream.khoavd.online'} mono />
               <InfoTile label="FPS" value={String(streamInfo?.fps ?? 30)} mono />
               <InfoTile
                 label="Độ trễ"
@@ -674,7 +692,7 @@ export function CameraView() {
                 mono
                 tone={isConnected ? (latency && latency < 150 ? 'emerald' : 'amber') : 'slate'}
               />
-              <InfoTile label="Protocol" value={streamInfo?.protocol ?? 'MJPEG'} mono />
+              <InfoTile label="Giao thức" value={streamInfo?.protocol ?? 'MJPEG'} mono />
             </div>
           </div>
         </div>
