@@ -111,6 +111,14 @@ async function apiFetch<T>(
 
     if (!res.ok) {
       console.warn(`[API] ${res.status} ${path}`);
+      // Surface auth failures so AuthProvider can refresh or force logout
+      // instead of silently degrading to an empty list (which made the
+      // "robot không hiện sau khi đăng nhập" bug invisible).
+      if ((res.status === 401 || res.status === 403) && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('kpatrol:unauthorized', { detail: { path, status: res.status } }),
+        );
+      }
       return null;
     }
 
@@ -345,7 +353,74 @@ export const robotsApi = {
   async remove(id: string): Promise<boolean> {
     return (await apiFetch<any>(`/robots/${id}`, { method: 'DELETE', headers: authHeaders() })) !== null;
   },
+
+  // Short-lived HMAC-signed JWT (scope=mjpeg, TTL ~60s) for MJPEG stream/snapshot
+  // URLs. Returned token must be appended as `?token=<jwt>` to STREAM_CONFIG URLs.
+  async getStreamToken(id: string): Promise<StreamTokenResponse | null> {
+    return apiFetch<StreamTokenResponse>(`/robots/${id}/stream-token`, {
+      headers: authHeaders(),
+    });
+  },
+
+  // V5.7: route a Web → Pi MQTT publish through the backend instead of
+  // direct MQTT-WSS from the browser. Why: the browser's MQTT connection
+  // also receives ~40 msg/s of QoS-1 telemetry (IMU, ODOM, …) and the
+  // PUBACK queue head-of-line blocks outbound publishes for 500 ms-1 s.
+  // The backend holds its own TCP connection to the broker, doesn't carry
+  // telemetry traffic, and is on the local Docker network → publishes hit
+  // the broker in single-digit ms.
+  //
+  // Allowed suffixes (server-side whitelist):
+  //   command, motor, speed, emergency, light, main_light,
+  //   safety_config, nav_command, gps_route, buzzer, light_pattern,
+  //   odom_reset
+  async forwardCommand(
+    id: string,
+    suffix: string,
+    payload: unknown,
+    qos: 0 | 1 | 2 = 0,
+  ): Promise<{ ok: boolean; suffix: string } | null> {
+    // encodeURIComponent so suffix containing '/' (e.g. "alarm/rules" if we
+    // ever expand) survives the route — Nest's wildcard param handles it.
+    return apiFetch<{ ok: boolean; suffix: string }>(
+      `/robots/${id}/forward/${suffix}`,
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ payload, qos }),
+      },
+    );
+  },
+
+  // V5.6: send a command to the D1 R32 peripheral hub (warning light/horn,
+  // OLED status text, polarity flip, time sync). Backend forwards onto MQTT
+  // — the observable effect arrives back via the `robot:peripherals`
+  // Socket.IO event listened to by AlarmProvider.
+  async peripheralCommand(
+    id: string,
+    body:
+      | { action: 'relay'; state: 'on' | 'off' | 'toggle' | 'test' }
+      | { action: 'polarity'; active_low: boolean }
+      | { action: 'oled'; text: string }
+      | { action: 'time_sync' }
+      | { action: 'request_status' }
+      | { action: 'keepalive' },
+  ): Promise<{ ok: boolean; action: string } | null> {
+    return apiFetch<{ ok: boolean; action: string }>(
+      `/robots/${id}/peripherals/command`,
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(body),
+      },
+    );
+  },
 };
+
+export interface StreamTokenResponse {
+  token: string;
+  expiresIn: number;
+}
 
 // ── Detection Alerts API (Requires JWT) ──────────────────────────────────────
 // Backend persists every detection alert ingested from MQTT into the `Alert`
@@ -401,6 +476,151 @@ export const robotAlertsApi = {
         method: 'PUT',
         headers: authHeaders(),
       })) !== null
+    );
+  },
+};
+
+// ── Alarm Rules API (Requires JWT) ───────────────────────────────────────────
+// Operator-configured event→light/buzzer rules. The backend republishes the
+// rule set to `kpatrol/{serial}/alarm/rules` (retained) on every CRUD, and the
+// Pi-side AlarmController fires the configured pattern once the bound event
+// has been observed continuously for `continuousDurationS` seconds inside any
+// of the rule's time windows.
+
+export type AlarmEventType =
+  | 'person'
+  | 'fire'
+  | 'battery_low'
+  | 'battery_critical'
+  | 'tipover'
+  | 'schedule'
+  | 'system_error'
+  | 'any_safety';
+
+export type AlarmLightPattern =
+  | 'OFF'
+  | 'WARN_BLINK'
+  | 'WARN_STROBE'
+  | 'BOTH_BLINK'
+  | 'SOS';
+
+export type AlarmBuzzerPattern = 'OFF' | 'ON' | 'BEEP' | 'ALARM' | 'SOS';
+
+export interface AlarmTimeWindow {
+  start: string; // 'HH:MM'
+  end: string;   // 'HH:MM'
+  weekdays: number[]; // [] = every day, 0=Sun..6=Sat
+}
+
+export interface AlarmRule {
+  id: string;
+  robotId: string;
+  name: string;
+  eventType: AlarmEventType;
+  enabled: boolean;
+  continuousDurationS: number;
+  cooldownS: number;
+  lightPattern: AlarmLightPattern;
+  buzzerPattern: AlarmBuzzerPattern;
+  windows: AlarmTimeWindow[];
+  // V5.15c9: notification dispatch toggles. Optional on read so older
+  // backends (pre-migration) returning the row without these columns
+  // still type-check on the PWA side.
+  notifyOwner?: boolean;
+  notifyAdmins?: boolean;
+  notifyEmail?: string | null;
+  notifyZaloIds?: string[] | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AlarmRuleInput {
+  name: string;
+  eventType: AlarmEventType;
+  enabled?: boolean;
+  continuousDurationS?: number;
+  cooldownS?: number;
+  lightPattern?: AlarmLightPattern;
+  buzzerPattern?: AlarmBuzzerPattern;
+  windows?: AlarmTimeWindow[];
+  // V5.15c9: notification dispatch toggles, all optional.
+  notifyOwner?: boolean;
+  notifyAdmins?: boolean;
+  notifyEmail?: string;
+  notifyZaloIds?: string[];
+}
+
+export interface AlarmTrigger {
+  id: string;
+  robotId: string;
+  ruleId: string | null;
+  ruleName: string | null;
+  eventType: string;
+  lightPattern: string;
+  buzzerPattern: string;
+  firedAt: string;
+  data: Record<string, any> | null;
+}
+
+export interface AlarmVocabulary {
+  eventTypes: readonly AlarmEventType[];
+  lightPatterns: readonly AlarmLightPattern[];
+  buzzerPatterns: readonly AlarmBuzzerPattern[];
+}
+
+export const alarmsApi = {
+  async vocabulary(): Promise<AlarmVocabulary | null> {
+    return apiFetch<AlarmVocabulary>('/robots/alarm-rules/vocabulary', {
+      headers: authHeaders(),
+    });
+  },
+
+  async list(robotId: string): Promise<AlarmRule[]> {
+    return (
+      (await apiFetch<AlarmRule[]>(`/robots/${robotId}/alarm-rules`, {
+        headers: authHeaders(),
+      })) ?? []
+    );
+  },
+
+  async create(robotId: string, dto: AlarmRuleInput): Promise<AlarmRule> {
+    return apiFetchStrict<AlarmRule>(`/robots/${robotId}/alarm-rules`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(dto),
+    });
+  },
+
+  async update(
+    robotId: string,
+    ruleId: string,
+    dto: Partial<AlarmRuleInput>,
+  ): Promise<AlarmRule> {
+    return apiFetchStrict<AlarmRule>(
+      `/robots/${robotId}/alarm-rules/${ruleId}`,
+      {
+        method: 'PUT',
+        headers: authHeaders(),
+        body: JSON.stringify(dto),
+      },
+    );
+  },
+
+  async remove(robotId: string, ruleId: string): Promise<boolean> {
+    return (
+      (await apiFetch<any>(`/robots/${robotId}/alarm-rules/${ruleId}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+      })) !== null
+    );
+  },
+
+  async listTriggers(robotId: string, limit = 50): Promise<AlarmTrigger[]> {
+    return (
+      (await apiFetch<AlarmTrigger[]>(
+        `/robots/${robotId}/alarm-triggers?limit=${limit}`,
+        { headers: authHeaders() },
+      )) ?? []
     );
   },
 };

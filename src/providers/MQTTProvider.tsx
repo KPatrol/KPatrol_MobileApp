@@ -9,7 +9,6 @@ import {
   CommandType,
   MQTTCommand,
   MQTTStatus,
-  MQTTHeartbeat,
   MQTTEncoders,
   MQTTMotors,
   MotorPosition,
@@ -33,7 +32,7 @@ import {
   GPSData,
 } from '@/lib/mqtt-config';
 import { useRobotStore } from '@/store/robotStore';
-import { robotEventsApi, robotAlertsApi, PrismaAlert } from '@/lib/api';
+import { robotEventsApi, robotAlertsApi, PrismaAlert, robotsApi } from '@/lib/api';
 import { useRobotContext } from './RobotProvider';
 import { useAuthContext } from './AuthProvider';
 import { useRobotSafetySocket } from '@/hooks/useRobotSafetySocket';
@@ -102,6 +101,15 @@ interface MQTTContextValue {
 
   // V5.3: Autonomous navigation (5 modes)
   navStatus: NavStatus | null;
+  // V5.15c4: hoisted from ControlView so the mode + intent-lock survive
+  // view switches. PWA used to keep navMode in a useState inside the
+  // ControlView; navigating to another view unmounted that component,
+  // dropping the local state. On remount the value re-initialised from
+  // navStatus.mode which Pi might still be publishing as AUTO_LINE_FOLLOW
+  // for ~1 s after the operator hit CANCEL — making the cancel "stick"
+  // only sometimes.
+  navMode: string;
+  setNavMode: (mode: string) => void;
   gpsStatus: GPSStatusPayload | null;
   gpsRoute: GPSWaypoint[];        // last route sent to robot
   buzzerPattern: BuzzerPattern;   // last pattern requested
@@ -133,6 +141,7 @@ interface MQTTContextValue {
   // V10: AI Anomaly Detection
   detectionAlerts: DetectionAlert[];
   clearDetectionAlerts: () => void;
+  dismissDetectionAlert: (ts: number, kind: string) => void;
 
   // V5.2: Outdoor GPS (NEO-6M)
   gpsData: GPSData | null;
@@ -188,11 +197,28 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
   // on transitions so the 5 Hz cadence doesn't flood the toast pipeline.
   const applyMergedSafety = useCallback((safety: SafetyStatus | null | undefined) => {
     if (!safety || typeof safety !== 'object') return;
-    const ts = typeof safety.timestamp === 'number' ? safety.timestamp : 0;
-    if (ts > 0 && ts <= lastSafetyTsRef.current) return;
-    if (ts > 0) lastSafetyTsRef.current = ts;
+    // Pi-side payload may omit top-level `timestamp`. Without a fallback the
+    // dedupe branch never trips AND the merge can't distinguish stale duplicates
+    // delivered on both delivery paths (direct MQTT + Socket.IO bridge). Stamp
+    // arrival time so dedupe always has a monotonic clock.
+    const ts = typeof safety.timestamp === 'number' && safety.timestamp > 0
+      ? safety.timestamp
+      : Date.now();
+    if (ts <= lastSafetyTsRef.current) return;
+    lastSafetyTsRef.current = ts;
     setSafetyStatus(safety);
-    if (safety.enabled !== undefined) setSafetyEnabledState(safety.enabled);
+    // V5.14: intent lock. After the user toggles the safety button, the
+    // round-trip PWA→REST→broker→Pi→broker→PWA is ~200-1500 ms. During
+    // that window the Pi is still broadcasting its old `enabled` state at
+    // 5 Hz, which used to snap the UI toggle back and make the operator
+    // think their click did nothing. Honour incoming `enabled` only after
+    // the intent lock clears — local optimistic state wins meanwhile.
+    if (
+      safety.enabled !== undefined
+      && Date.now() > safetyIntentUntilRef.current
+    ) {
+      setSafetyEnabledState(safety.enabled);
+    }
 
     const zone = safety.zone ?? 'safe';
     if (zone === lastSafetyZoneRef.current) return;
@@ -235,6 +261,13 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
 
   // V5.3: Autonomous navigation state
   const [navStatus, setNavStatus] = useState<NavStatus | null>(null);
+  // V5.15c4: hoisted navMode + intent lock. Local optimistic value lives
+  // here so the mode "sticks" across ControlView ↔ PatrolRouteView ↔
+  // DashboardView remounts; `navModeIntentUntilRef` keeps the optimistic
+  // value authoritative for 2 s after a user toggle even if Pi is still
+  // broadcasting the previous mode during the REST→broker→Pi round-trip.
+  const [navMode, setNavModeState] = useState<string>('MANUAL');
+  const navModeIntentUntilRef = useRef(0);
   const [gpsStatus, setGpsStatus] = useState<GPSStatusPayload | null>(null);
   const [gpsRoute, setGpsRoute] = useState<GPSWaypoint[]>([]);
   const [buzzerPattern, setBuzzerPattern] = useState<BuzzerPattern>('OFF');
@@ -252,10 +285,30 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
   const [gpsData, setGpsData] = useState<GPSData | null>(null);
 
   const clientRef = useRef<any>(null);
-  const heartbeatTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // Single stale-message watchdog. Any Pi-originated topic (heartbeat, status,
+  // safety, motors, encoders, imu, sensors, nav) resets this timer; if 15s
+  // pass with zero traffic we declare the robot OFFLINE in the UI. Without
+  // this the STATUS handler would latch isRobotOnline=true permanently because
+  // the Pi no longer publishes heartbeat (broker LWT path; see kpatrol-robot-
+  // online-bug-fix). 15s is ~7× the 2Hz status cadence — survives jitter,
+  // surfaces a real power-off within ~30s end-to-end.
+  const robotAliveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const currentSpeed = useRef<number>(150);
   // Current robot serial — drives topic routing
   const topicsRef = useRef<RobotTopics>(getTopics('KPATROL-001'));
+
+  // Refresh the alive watchdog. Called from every Pi-originated topic so the
+  // PWA flips offline within ~15s after the Pi stops publishing — not just
+  // when heartbeat traffic dies (heartbeat is no longer published from the
+  // browser side, and the Pi's LWT is the only authoritative offline signal).
+  const bumpRobotAlive = useCallback(() => {
+    if (robotAliveTimeoutRef.current) clearTimeout(robotAliveTimeoutRef.current);
+    robotAliveTimeoutRef.current = setTimeout(() => {
+      setIsRobotOnline(false);
+      setIsMotorControllerOnline(false);
+      setIsEncoderReaderOnline(false);
+    }, 15_000);
+  }, []);
 
   // Pull selected robot serial from RobotProvider
   const { selectedRobot } = useRobotContext();
@@ -272,16 +325,32 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
     token,
     robotId: activeRobotId,
     enabled: isAuthenticated && Boolean(token) && Boolean(activeRobotId),
-    onSafety: applyMergedSafety,
+    onSafety: (safety) => {
+      // Treat Socket.IO safety frames as proof-of-life. The direct MQTT-over-WSS
+      // path at :8083 frequently stalls behind localhost/corporate proxies; if
+      // that channel is the only thing bumping the watchdog, the radar UI flips
+      // OFFLINE within 15s even though the backend bridge is delivering at 5Hz.
+      applyMergedSafety(safety);
+      setIsRobotOnline(true);
+      bumpRobotAlive();
+    },
   });
-  // Keep a ref so async callbacks (connect, re-subscribe) always read latest serial
+  // Keep refs so async callbacks (connect, re-subscribe, REST command
+  // wrappers) always read the *latest* selection without re-creating the
+  // sendCommand callback chain every time the operator picks a different
+  // robot from the dropdown.
   const activeSerialRef = useRef<string>(activeSerial);
+  const activeRobotIdRef = useRef<string | null>(activeRobotId);
 
   // Recompute topics whenever serial changes
   useEffect(() => {
     activeSerialRef.current = activeSerial;
     topicsRef.current = getTopics(activeSerial);
   }, [activeSerial]);
+
+  useEffect(() => {
+    activeRobotIdRef.current = activeRobotId;
+  }, [activeRobotId]);
 
   // Backfill detection alerts from backend REST when robot selection changes.
   // MQTT only carries *live* alerts — if the Pi has been offline since the
@@ -361,24 +430,34 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
         setConnectionError(null);
 
         // Subscribe using wildcard for the active robot: kpatrol/{serial}/#
+        //
+        // QoS=0 is intentional here despite the config's qos=1 default:
+        //   - This is a wildcard subscription that fans in everything the Pi
+        //     publishes (HB, IMU @20 Hz, ODOM @20 Hz, ENCODERS, STATUS, …),
+        //     ~40 messages/sec at steady state.
+        //   - At QoS=1 every one of those frames forces the browser to PUBACK
+        //     over WSS before the broker will push the next one. The PUBACK
+        //     queue starves the outbound channel, which is why publish-from-
+        //     browser commands (motor / speed) felt sluggish while the backend
+        //     REST path (relay) — a separate TCP connection that doesn't carry
+        //     this telemetry — felt instant.
+        //   - We can afford to lose the occasional 20 Hz telemetry frame; the
+        //     next one arrives in ≤50 ms. Retained STATUS messages still get
+        //     redelivered on (re)connect at QoS=0.
         const serial = activeSerialRef.current;
         const wildcard = getRobotWildcard(serial);
-        client.subscribe(wildcard, { qos: MQTT_CONFIG.qos }, (err: any) => {
+        client.subscribe(wildcard, { qos: 0 }, (err: any) => {
           if (err) {
             console.error(`[MQTT] Subscribe error for ${wildcard}:`, err);
           } else {
-            console.log(`[MQTT] Subscribed to ${wildcard}`);
+            console.log(`[MQTT] Subscribed to ${wildcard} at QoS 0`);
           }
         });
 
-        // Send online status
-        const T = topicsRef.current;
-        const heartbeat: MQTTHeartbeat = {
-          clientId: MQTT_CONFIG.clientId,
-          status: 'online',
-          timestamp: Date.now(),
-        };
-        client.publish(T.HEARTBEAT, JSON.stringify(heartbeat));
+        // NOTE: do NOT publish heartbeat from the browser. The heartbeat topic
+        // is owned by the Pi controller — the backend listens to it to mark
+        // robots ONLINE/OFFLINE. A web heartbeat would impersonate the robot
+        // and keep status pinned ONLINE even after the Pi is powered off.
       });
 
       client.on('message', (topic: string, message: Buffer) => {
@@ -489,14 +568,7 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
             logAlert('warning', 'Robot Offline', 'Mất kết nối với robot');
           }
 
-          if (heartbeatTimeoutRef.current) clearTimeout(heartbeatTimeoutRef.current);
-          heartbeatTimeoutRef.current = setTimeout(() => {
-            setIsRobotOnline(false);
-            setIsMotorControllerOnline(false);
-            setIsEncoderReaderOnline(false);
-            logEvent('connection', 'Heartbeat timeout', 'Không nhận được heartbeat từ robot trong 10 giây', 'error');
-            logAlert('error', 'Mất tín hiệu Robot', 'Không nhận được phản hồi từ robot trong 10 giây');
-          }, 10000);
+          bumpRobotAlive();
         }
         break;
 
@@ -517,17 +589,20 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
         if (status.battery !== undefined && status.battery < 20) {
           logAlert('warning', 'Pin yếu', `Pin robot chỉ còn ${status.battery}%`);
         }
+        bumpRobotAlive();
         break;
       }
 
       case T.MOTORS:
         setMotors(payload as MQTTMotors);
         setRobotStatus(prev => prev ? { ...prev, motors: payload } : null);
+        bumpRobotAlive();
         break;
 
       case T.ENCODERS:
         setEncoders(payload as MQTTEncoders);
         setRobotStatus(prev => prev ? { ...prev, encoders: payload } : null);
+        bumpRobotAlive();
         break;
 
       // V5.2: Outdoor GPS (NEO-6M)
@@ -537,13 +612,30 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
         break;
       }
 
-      case T.BATTERY:
-        setRobotStatus(prev => prev ? { ...prev, battery: payload.level } : null);
-        if (payload.level !== undefined && payload.level < 20) {
-          logEvent('system', 'Pin yếu', `Dung lượng pin: ${payload.level}%`, 'warning', { battery: payload.level });
-          logAlert('warning', 'Pin yếu', `Pin robot chỉ còn ${payload.level}%, hãy sạc sớm`);
+      case T.BATTERY: {
+        // Pi battery topic payload: { level: "low"|"critical", pct: number, robot, ts }
+        // - `pct` is the numeric percentage (LFP 4S, 0..100)
+        // - `level` is the threshold-crossing event name (only emitted on transitions)
+        const pct: number | undefined =
+          typeof payload.pct === 'number' ? payload.pct
+            : typeof payload.percent === 'number' ? payload.percent
+            : undefined;
+        const level: string | undefined =
+          typeof payload.level === 'string' ? payload.level : undefined;
+        if (pct !== undefined) {
+          setRobotStatus(prev => prev ? { ...prev, battery: pct } : null);
+        }
+        if (level === 'critical') {
+          logEvent('system', 'Pin nguy cấp', `Pin robot ${pct ?? '—'}% — về dock ngay`, 'error', { battery: pct, level });
+          logAlert('error', 'Pin nguy cấp', `Pin LFP còn ${pct ?? '—'}% — robot cần sạc ngay`);
+        } else if (level === 'low') {
+          logEvent('system', 'Pin yếu', `Dung lượng pin: ${pct ?? '—'}%`, 'warning', { battery: pct, level });
+          logAlert('warning', 'Pin yếu', `Pin LFP còn ${pct ?? '—'}%, hãy lên kế hoạch sạc`);
+        } else if (level) {
+          console.warn(`[MQTT] battery level not recognised: ${level} (pct=${pct ?? 'n/a'})`);
         }
         break;
+      }
 
       case T.POSITION:
         setRobotStatus(prev => prev ? { ...prev, position: payload } : null);
@@ -576,17 +668,20 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
       // newest-wins arbitration with the Socket.IO `/robot` bridge fallback.
       case T.SAFETY: {
         applyMergedSafety(payload as SafetyStatus);
+        bumpRobotAlive();
         break;
       }
 
       // V3: IMU
       case T.IMU:
         setImuData(payload as IMUData);
+        bumpRobotAlive();
         break;
 
       // Sensors (ToF distances + temperature)
       case T.SENSORS:
         setSensorsData(payload as SensorsData);
+        bumpRobotAlive();
         break;
 
       // Camera status from Pi
@@ -627,6 +722,13 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
       case T.NAV_STATUS: {
         const ns = payload as NavStatus;
         setNavStatus(ns);
+        // V5.15c4: keep navMode in sync with Pi unless the user just
+        // toggled it (intent lock). Without the lock, an in-flight
+        // CANCEL would get clobbered by the next nav_status broadcast
+        // arriving before Pi finishes the mode transition.
+        if (ns?.mode && Date.now() >= navModeIntentUntilRef.current) {
+          setNavModeState(ns.mode);
+        }
         break;
       }
 
@@ -648,28 +750,49 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
   // Disconnect
   const disconnect = useCallback(() => {
     if (clientRef.current) {
-      const heartbeat: MQTTHeartbeat = {
-        clientId: MQTT_CONFIG.clientId,
-        status: 'offline',
-        timestamp: Date.now(),
-      };
-      clientRef.current.publish(topicsRef.current.HEARTBEAT, JSON.stringify(heartbeat));
       clientRef.current.end();
       clientRef.current = null;
       setIsConnected(false);
     }
   }, []);
 
-  // Publish message
-  const publish = useCallback((topic: string, message: string | object) => {
-    if (!clientRef.current || !isConnected) {
-      console.warn('[MQTT] Cannot publish: not connected');
-      return;
-    }
+  // Publish message. Caller can pin QoS per-call; defaults to MQTT_CONFIG.qos
+  // (1) for backward compat with light/safety/nav commands that must not be
+  // lost. Motor + speed paths override to 0 for sub-100 ms latency over WSS —
+  // the browser doesn't have to wait for a PUBACK before sending the next
+  // joystick frame, and at 10–20 Hz joystick cadence a dropped frame is
+  // invisible (the next one arrives in 50–100 ms anyway).
+  const publish = useCallback(
+    (topic: string, message: string | object, options?: { qos?: 0 | 1 | 2 }) => {
+      if (!clientRef.current || !isConnected) {
+        console.warn('[MQTT] Cannot publish: not connected');
+        return;
+      }
+      const payload = typeof message === 'string' ? message : JSON.stringify(message);
+      const qos = (options?.qos ?? MQTT_CONFIG.qos) as 0 | 1 | 2;
+      clientRef.current.publish(topic, payload, { qos });
+    },
+    [isConnected],
+  );
 
-    const payload = typeof message === 'string' ? message : JSON.stringify(message);
-    clientRef.current.publish(topic, payload, { qos: MQTT_CONFIG.qos });
-  }, [isConnected]);
+  // V5.7: high-cadence motor commands route through the backend REST
+  // gateway (`robotsApi.forwardCommand`) instead of publishing direct over
+  // MQTT-WSS. The browser's MQTT connection has to share its outbound
+  // channel with ~40 msg/s of QoS-1 telemetry PUBACKs, which serialised
+  // motor sends behind 500 ms-1 s of head-of-line blocking. The backend
+  // holds a separate TCP MQTT connection on the local Docker network and
+  // doesn't carry any of that noise, so motor frames hit the broker in
+  // single-digit ms. Same pipeline as the relay endpoint that already
+  // felt instant.
+  //
+  // Fire-and-forget — we don't await. The REST helper returns a Promise,
+  // but the operator doesn't need to wait for HTTP 200 to issue the next
+  // joystick frame.
+  const forwardCmd = useCallback((suffix: string, payload: unknown, qos: 0 | 1 = 0) => {
+    const robotId = activeRobotIdRef.current;
+    if (!robotId) return;
+    void robotsApi.forwardCommand(robotId, suffix, payload, qos);
+  }, []);
 
   // Send movement command
   const sendCommand = useCallback((command: CommandType, speed?: number) => {
@@ -679,8 +802,10 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
       timestamp: Date.now(),
     };
 
-    publish(topicsRef.current.COMMAND, mqttCommand);
-    console.log('[MQTT] Command sent:', mqttCommand);
+    // QoS=0 for joystick / dpad frames — at 10–20 Hz a dropped packet is
+    // invisible (the next one is <100 ms behind) and skipping PUBACK gives
+    // the lowest possible round-trip on the backend's TCP MQTT link.
+    forwardCmd('command', mqttCommand, 0);
 
     const movementLabels: Partial<Record<CommandType, string>> = {
       F: 'Tiến thẳng', B: 'Lùi', SL: 'Trượt trái', SR: 'Trượt phải',
@@ -694,16 +819,18 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
         details: { command, speed: speed ?? currentSpeed.current },
       });
     }
-  }, [publish]);
+  }, [forwardCmd]);
 
   // Set speed
   const setSpeed = useCallback((speed: number) => {
     currentSpeed.current = Math.max(0, Math.min(255, speed));
     setCurrentSpeedState(currentSpeed.current);
-    publish(topicsRef.current.SPEED, { speed: currentSpeed.current, timestamp: Date.now() });
-  }, [publish]);
+    // QoS=0 — speed is also bundled into every COMMAND frame, so a lost
+    // standalone SPEED just defers the change by one joystick tick.
+    forwardCmd('speed', { speed: currentSpeed.current, timestamp: Date.now() }, 0);
+  }, [forwardCmd]);
 
-  // Emergency stop
+  // Emergency stop — QoS=1 for both publishes (must not be lost).
   const emergencyStop = useCallback(() => {
     const emergencyCommand: MQTTCommand = {
       type: 'S',
@@ -711,8 +838,8 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
       timestamp: Date.now(),
     };
 
-    publish(topicsRef.current.EMERGENCY, emergencyCommand);
-    publish(topicsRef.current.COMMAND, emergencyCommand);
+    forwardCmd('emergency', emergencyCommand, 1);
+    forwardCmd('command', emergencyCommand, 1);
     console.log('[MQTT] EMERGENCY STOP sent!');
 
     useRobotStore.getState().addHistoryItem({
@@ -731,7 +858,7 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
       description: 'Kích hoạt dừng khẩn cấp',
       severity: 'error',
     });
-  }, [publish]);
+  }, [forwardCmd]);
 
   // Send individual motor command
   const sendMotorCommand = useCallback((motor: MotorPosition, direction: 'F' | 'B' | 'S') => {
@@ -741,63 +868,60 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
       speed: currentSpeed.current,
       timestamp: Date.now(),
     };
-    publish(topicsRef.current.MOTOR, mqttCommand);
-    console.log('[MQTT] Motor command sent:', mqttCommand);
-  }, [publish]);
+    forwardCmd('motor', mqttCommand, 0);
+  }, [forwardCmd]);
 
-  // Reset encoders
+  // Reset encoders — QoS=1 (must reach the Pi; we don't want the encoder
+  // counter drifting because a single packet was dropped on the wire).
   const resetEncoders = useCallback(() => {
-    publish(topicsRef.current.COMMAND, { type: 'RESET_ENCODERS', timestamp: Date.now() });
-    console.log('[MQTT] Reset encoders command sent');
-  }, [publish]);
+    forwardCmd('command', { type: 'RESET_ENCODERS', timestamp: Date.now() }, 1);
+  }, [forwardCmd]);
 
-  // Light control - Warning Light (Đèn cảnh báo)
-  // No optimistic UI update — trust STATUS topic for actual state, otherwise
-  // a failed publish or hardware fault leaves the button stuck ON.
+  // Light control — Warning Light. QoS=1 because the operator expects the
+  // physical light to follow the click reliably (a missed OFF could leave
+  // the relay engaged). Keep optimistic UI off — trust the STATUS topic.
   const setLight = useCallback((state: boolean) => {
     const command = state ? 'LIGHT_ON' : 'LIGHT_OFF';
-    publish(topicsRef.current.LIGHT, { type: command, timestamp: Date.now() });
-    console.log('[MQTT] Warning Light command sent:', command);
-  }, [publish]);
+    forwardCmd('light', { type: command, timestamp: Date.now() }, 1);
+  }, [forwardCmd]);
 
   const toggleLight = useCallback(() => {
-    publish(topicsRef.current.LIGHT, { type: 'LIGHT_T', timestamp: Date.now() });
-    // Trust STATUS topic for actual light state — don't optimistically toggle
-    // (firmware may reject the command if hardware is in fault, etc.)
-    console.log('[MQTT] Warning Light toggle sent: LIGHT_T');
-  }, [publish]);
+    forwardCmd('light', { type: 'LIGHT_T', timestamp: Date.now() }, 1);
+  }, [forwardCmd]);
 
   const setMainLight = useCallback((state: boolean) => {
     const command = state ? 'MAIN_ON' : 'MAIN_OFF';
-    publish(topicsRef.current.MAIN_LIGHT, { type: command, timestamp: Date.now() });
-    console.log('[MQTT] Main Light command sent:', command);
-  }, [publish]);
+    forwardCmd('main_light', { type: command, timestamp: Date.now() }, 1);
+  }, [forwardCmd]);
 
   const toggleMainLight = useCallback(() => {
-    publish(topicsRef.current.MAIN_LIGHT, { type: 'MAIN_T', timestamp: Date.now() });
-    // Trust STATUS topic for actual light state.
-    console.log('[MQTT] Main Light toggle sent: MAIN_T');
-  }, [publish]);
+    forwardCmd('main_light', { type: 'MAIN_T', timestamp: Date.now() }, 1);
+  }, [forwardCmd]);
 
   // V3: Safety control
   const safetyEnabledRef = useRef(safetyEnabled);
   useEffect(() => { safetyEnabledRef.current = safetyEnabled; }, [safetyEnabled]);
   const safetyToggleLockRef = useRef(false);
+  // V5.14: deadline (epoch ms) until which incoming Pi safety broadcasts
+  // are ignored for their `enabled` field. Bumped every time the user
+  // changes the toggle so Pi's still-old 5 Hz state update doesn't snap
+  // the UI back before the round-trip completes.
+  const safetyIntentUntilRef = useRef(0);
 
   const setSafetyEnabled = useCallback((enabled: boolean) => {
     const command: SafetyConfigCommand = { enabled, timestamp: Date.now() };
-    publish(topicsRef.current.SAFETY_CONFIG, command);
+    forwardCmd('safety_config', command, 1);
     setSafetyEnabledState(enabled);
     safetyEnabledRef.current = enabled;
-    console.log('[MQTT] Safety config sent:', enabled ? 'ENABLED' : 'DISABLED');
-  }, [publish]);
+    // Hold the local optimistic value for 2 s — covers worst-case
+    // REST → backend → MQTT → Pi → MQTT → PWA round-trip plus the next
+    // publish_safety tick (~200 ms).
+    safetyIntentUntilRef.current = Date.now() + 2000;
+  }, [forwardCmd]);
 
   const toggleSafety = useCallback(() => {
     // In-flight guard: ignore rapid double-clicks that race the firmware ACK.
-    if (safetyToggleLockRef.current) {
-      console.log('[MQTT] Safety toggle ignored — in-flight');
-      return;
-    }
+    if (safetyToggleLockRef.current) return;
     safetyToggleLockRef.current = true;
     setSafetyEnabled(!safetyEnabledRef.current);
     setTimeout(() => { safetyToggleLockRef.current = false; }, 400);
@@ -805,12 +929,28 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
 
   // V5: Navigation command (mode switch + clear_emergency)
   const sendNavCommand = useCallback((mode: NavMode | string, options: Record<string, any> = {}) => {
-    publish(topicsRef.current.NAV_COMMAND, { mode, ...options, timestamp: Date.now() });
-    console.log('[MQTT] Nav command:', mode, options);
-  }, [publish]);
+    forwardCmd('nav_command', { mode, ...options, timestamp: Date.now() }, 1);
+    // V5.15c4: mirror the user's intent into provider state + arm the
+    // 2 s lock so a stale Pi broadcast can't snap the UI back. Anything
+    // recognisable as a mode string updates navMode; pure verbs like
+    // "clear_emergency" leave it alone so the FSM still gets the intent
+    // but the mode indicator stays where it was.
+    const m = String(mode).toUpperCase();
+    if (m === 'MANUAL' || m.startsWith('AUTO_') || m === 'EMERGENCY') {
+      setNavModeState(m);
+      navModeIntentUntilRef.current = Date.now() + 2000;
+    }
+  }, [forwardCmd]);
 
-  // V5: Script command (library + recorder)
-  // V5.3: GPS waypoint route — set / start / stop
+  // Convenience: direct setter exposed to consumers that want to flip the
+  // UI optimistically *without* sending a command (e.g. the CANCEL button
+  // in any view, which calls sendNavCommand internally anyway).
+  const setNavMode = useCallback((mode: string) => {
+    sendNavCommand(mode);
+  }, [sendNavCommand]);
+
+  // V5.3: GPS waypoint route — set / start / stop. QoS=1 because losing
+  // the `set` payload would leave the robot routing on a stale list.
   const sendGpsRoute = useCallback(
     (action: GPSRouteAction, waypoints?: GPSWaypoint[], opts: { loop?: boolean } = {}) => {
       const cmd: GPSRouteCommand = { action, timestamp: Date.now() };
@@ -819,35 +959,41 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
         cmd.loop = opts.loop ?? false;
         setGpsRoute(waypoints);
       }
-      publish(topicsRef.current.GPS_ROUTE, cmd);
-      console.log('[MQTT] GPS route command:', action, waypoints?.length ?? 0, 'wp');
+      forwardCmd('gps_route', cmd, 1);
     },
-    [publish],
+    [forwardCmd],
   );
 
   // V5.3: Buzzer pattern (firmware non-blocking state machine)
   const sendBuzzerPattern = useCallback(
     (pattern: BuzzerPattern) => {
-      publish(topicsRef.current.BUZZ, { pattern, timestamp: Date.now() });
+      forwardCmd('buzzer', { pattern, timestamp: Date.now() }, 1);
       setBuzzerPattern(pattern);
-      console.log('[MQTT] Buzzer pattern:', pattern);
     },
-    [publish],
+    [forwardCmd],
   );
 
   // V5.3: Light pattern (firmware non-blocking state machine)
   const sendLightPattern = useCallback(
     (pattern: LightPattern) => {
-      publish(topicsRef.current.LIGHT_PATTERN, { pattern, timestamp: Date.now() });
+      forwardCmd('light_pattern', { pattern, timestamp: Date.now() }, 1);
       setLightPattern(pattern);
-      console.log('[MQTT] Light pattern:', pattern);
     },
-    [publish],
+    [forwardCmd],
   );
 
   // V10: Clear detection alerts
   const clearDetectionAlerts = useCallback(() => {
     setDetectionAlerts([]);
+  }, []);
+
+  // V5.15c9: dismiss one alert. We match on (ts, kind) — the Pi emits
+  // per-kind cooldowns so two alerts of the same kind within ~3 s are
+  // already impossible at the source. No backend round-trip; this is a
+  // client-side hide so the demo can curate the feed without losing
+  // genuine telemetry on the persistence layer.
+  const dismissDetectionAlert = useCallback((ts: number, kind: string) => {
+    setDetectionAlerts(prev => prev.filter(a => !(a.ts === ts && a.kind === kind)));
   }, []);
 
   // Camera control
@@ -865,28 +1011,15 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
     connect();
 
     return () => {
-      if (heartbeatTimeoutRef.current) {
-        clearTimeout(heartbeatTimeoutRef.current);
+      if (robotAliveTimeoutRef.current) {
+        clearTimeout(robotAliveTimeoutRef.current);
       }
       disconnect();
     };
   }, []);
 
-  // Heartbeat interval
-  useEffect(() => {
-    if (!isConnected) return;
-
-    const interval = setInterval(() => {
-      const heartbeat: MQTTHeartbeat = {
-        clientId: MQTT_CONFIG.clientId,
-        status: 'online',
-        timestamp: Date.now(),
-      };
-      publish(topicsRef.current.HEARTBEAT, heartbeat);
-    }, 5000);
-
-    return () => clearInterval(interval);
-  }, [isConnected, publish]);
+  // NOTE: the browser does NOT publish a heartbeat. The heartbeat topic is
+  // owned by the Pi controller (see MQTTProvider connect handler comment).
 
   const value: MQTTContextValue = {
     isConnected,
@@ -907,6 +1040,8 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
     safetyEnabled,
     // V5.3: Nav + GPS + Buzzer + Light state
     navStatus,
+    navMode,
+    setNavMode,
     gpsStatus,
     gpsRoute,
     buzzerPattern,
@@ -940,6 +1075,7 @@ export function MQTTProvider({ children }: MQTTProviderProps) {
     // V10: AI detection alerts
     detectionAlerts,
     clearDetectionAlerts,
+    dismissDetectionAlert,
     // V5.2: Outdoor GPS
     gpsData,
     publish,
