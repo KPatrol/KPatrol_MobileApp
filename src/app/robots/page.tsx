@@ -156,7 +156,7 @@ export default function RobotsPage() {
                 >
                   {/* Robot avatar */}
                   <div className={cn(
-                    'relative w-14 h-14 rounded-xl shrink-0 overflow-hidden ring-1 transition-all',
+                    'relative w-20 h-20 rounded-xl shrink-0 overflow-hidden ring-1 transition-all',
                     live
                       ? 'bg-gradient-to-br from-primary/20 to-blue-600/10 ring-primary/40 shadow-[0_0_12px_rgba(34,211,238,0.25)]'
                       : 'bg-slate-900/60 ring-dark-border'
@@ -165,14 +165,14 @@ export default function RobotsPage() {
                       src="/robots/robot_top_view.png"
                       alt={robot.name}
                       fill
-                      sizes="56px"
+                      sizes="80px"
                       className={cn(
-                        'object-contain p-1 transition-all',
+                        'object-contain p-0.5 transition-all',
                         live ? 'drop-shadow-[0_0_4px_rgba(34,211,238,0.6)]' : 'grayscale opacity-60'
                       )}
                     />
                     {live && (
-                      <span className="absolute top-0.5 right-0.5 w-2.5 h-2.5 rounded-full bg-green-400 ring-2 ring-dark-surface animate-pulse" />
+                      <span className="absolute top-1 right-1 w-3 h-3 rounded-full bg-green-400 ring-2 ring-dark-surface animate-pulse" />
                     )}
                   </div>
 
@@ -180,8 +180,8 @@ export default function RobotsPage() {
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-white font-medium truncate">{robot.name}</span>
-                      <span className={cn('text-xs font-medium', statusColor(live, robot.status))}>
-                        ● {live ? 'online' : (robot.status ?? 'offline')}
+                      <span className={cn('text-xs font-bold uppercase tracking-wider', statusColor(live, robot.status))}>
+                        ● {live ? 'ONLINE' : (robot.status ?? 'OFFLINE').toUpperCase()}
                       </span>
                     </div>
                     <p className="text-dark-muted text-xs mt-0.5 font-mono">{robot.serialNumber}</p>

@@ -19,12 +19,11 @@ const Z = {
 } satisfies Record<SafetyZone, { bg: string; text: string; border: string; hex: string; ring: string }>;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-const MAX_GUIDE_PX = 72;   // guide line length from body edge (SVG px)
-const SCALE_MM     = 600;  // mm that fills full guide
-
-function distToPx(mm: number): number {
-  return Math.min(MAX_GUIDE_PX, Math.max(0, (mm / SCALE_MM) * MAX_GUIDE_PX));
-}
+// VL53L1X min ≈ 40mm, VL6180X ≈ 5mm. Pi firmware occasionally emits 0/3mm with
+// valid_mask bit STILL SET (stale I2C register or uninitialised buffer flagged
+// "fresh") — without this floor the radar paints ghost obstacles right at the
+// body edge. Drop any sub-floor reading regardless of mask.
+const MIN_VALID_TOF_MM = 25;
 
 function distToZone(mm: number, th: { danger: number; caution: number; slow: number }): SafetyZone {
   if (!mm || mm <= 0 || mm >= 8000) return 'safe';
@@ -41,40 +40,38 @@ function fmtMm(mm: number | undefined): string {
   return `${Math.round(mm)}`;
 }
 
-// ── SVG Robot Sensor Config ───────────────────────────────────────────────────
-// ViewBox: 300 × 310  |  Robot centre cx=150, cy=155
-// Body: w=60, h=76  →  bx=120, by=117  →  edges: T=117 B=193 L=120 R=180
-// Guide endpoints (body-edge origin + MAX_GUIDE_PX along direction vector):
-//   FRONT       (150, 117) → up     → guide tip (150, 45)
-//   FRONT_LEFT  (123, 125) → 30°CCW → guide tip  (87, 62)
-//   FRONT_RIGHT (177, 125) → 30°CW  → guide tip (213, 62)
-//   LEFT        (120, 155) → left   → guide tip  (48, 155)
-//   RIGHT       (180, 155) → right  → guide tip (252, 155)
-//   BACK        (150, 193) → down   → guide tip (150, 265)
+// ── ToF lane geometry (top-down sensor view) ──────────────────────────────────
+// Each lane sits at a fixed angle around the chassis (0° = front, +90° = right,
+// 180° = back, −90° = left). The PNG photo of the real robot is rotated −90°
+// on render so its physical front aligns with viewport-up at 12 o'clock.
+const RANGE_MM   = 1500;            // mm that fills full sensor arc
+const CHASSIS_R  = 75;              // anchor radius from centre to chassis edge
+const TIP_MAX    = 116;             // furthest tip radius from centre
+const TIP_MIN    = CHASSIS_R + 6;   // floor for offline/invalid markers
 
-interface BeamCfg {
-  key: keyof Omit<ToFData, 'timestamp' | 'valid_mask'>;
-  shortLabel: string;
-  // Bit position within ToFData.valid_mask (firmware order: front, FL, FR, L, R, B).
-  bit: number;
-  ox: number; oy: number;
-  dx: number; dy: number;
-  lx: number; ly: number;        // fixed label position
-  lAnchor: 'start' | 'middle' | 'end';
+function mmToTipR(mm: number): number {
+  const clamped = Math.max(0, Math.min(RANGE_MM, mm));
+  return CHASSIS_R + (clamped / RANGE_MM) * (TIP_MAX - CHASSIS_R);
 }
 
-const BEAMS: BeamCfg[] = [
-  { key: 'front',       shortLabel: 'F',  bit: 0, ox: 150, oy: 117, dx:  0,     dy: -1,      lx: 150, ly:  26, lAnchor: 'middle' },
-  { key: 'front_left',  shortLabel: 'FL', bit: 1, ox: 123, oy: 125, dx: -0.5,  dy: -0.866,  lx:  70, ly:  44, lAnchor: 'end'    },
-  { key: 'front_right', shortLabel: 'FR', bit: 2, ox: 177, oy: 125, dx:  0.5,  dy: -0.866,  lx: 230, ly:  44, lAnchor: 'start'  },
-  { key: 'left',        shortLabel: 'L',  bit: 3, ox: 120, oy: 155, dx: -1,     dy:  0,      lx:  42, ly: 150, lAnchor: 'end'    },
-  { key: 'right',       shortLabel: 'R',  bit: 4, ox: 180, oy: 155, dx:  1,     dy:  0,      lx: 258, ly: 150, lAnchor: 'start'  },
-  { key: 'back',        shortLabel: 'B',  bit: 5, ox: 150, oy: 193, dx:  0,     dy:  1,      lx: 150, ly: 266, lAnchor: 'middle' },
-];
+interface LaneCfg {
+  key: keyof Omit<ToFData, 'timestamp' | 'valid_mask'>;
+  shortLabel: string;
+  fullName: string;
+  // Bit position within ToFData.valid_mask (firmware order: front, FL, FR, L, R, B).
+  bit: number;
+  // Angle in degrees from chassis centre. 0 = front (up), +90 = right.
+  angle: number;
+}
 
-const BEAM_WIDTH  = { safe: 1.5, slow: 2, caution: 3, danger: 4.5 };
-const BEAM_GLOW   = { safe: 6,   slow: 8, caution: 10, danger: 14  };
-const BEAM_ALPHA  = { safe: 0.06, slow: 0.10, caution: 0.18, danger: 0.28 };
+const LANES: LaneCfg[] = [
+  { key: 'front',       shortLabel: 'F',  fullName: 'Trước',       bit: 0, angle:   0 },
+  { key: 'front_right', shortLabel: 'FR', fullName: 'Trước-Phải',  bit: 2, angle:  45 },
+  { key: 'right',       shortLabel: 'R',  fullName: 'Phải',        bit: 4, angle:  90 },
+  { key: 'back',        shortLabel: 'B',  fullName: 'Sau',         bit: 5, angle: 180 },
+  { key: 'left',        shortLabel: 'L',  fullName: 'Trái',        bit: 3, angle: -90 },
+  { key: 'front_left',  shortLabel: 'FL', fullName: 'Trước-Trái',  bit: 1, angle: -45 },
+];
 
 // ── RobotSensorView ───────────────────────────────────────────────────────────
 interface RobotSensorViewProps {
@@ -89,204 +86,192 @@ interface RobotSensorViewProps {
 }
 
 function RobotSensorView({ tof, thresholds, mini, xsmini, fluid }: RobotSensorViewProps) {
-  const cx = 150, cy = 155;
-  const bx = 120, by = 117, bw = 60, bh = 76;
+  // Viewbox centred on (130, 130). Legend strip (extra 35 px) only when not compact.
+  const cx = 130, cy = 130;
+  const showLegend = !mini && !xsmini;
+  const vbH = showLegend ? 165 : 130;
 
-  // Zone ring radii (measured from cx,cy to where guide ends)
-  const dangerR  = 33 + distToPx(thresholds.danger);
-  const cautionR = 33 + distToPx(thresholds.caution);
-  const slowR    = 33 + distToPx(thresholds.slow);
+  // Source PNG: front faces LEFT. Rotated −90° below so front aligns with up.
+  const photoW = 142, photoH = 72;
+  const photoX = cx - photoW / 2;
+  const photoY = cy - photoH / 2;
 
-  const scale = xsmini ? 0.42 : mini ? 0.62 : 1;
-  const vw = Math.round(300 * scale);
-  const vh = Math.round(310 * scale);
-  const isSmall = !fluid && (mini || xsmini);
+  // Has any frame arrived?
+  const hasAnyReading = LANES.some(({ key }) => {
+    const v = tof[key];
+    return typeof v === 'number' && v > 0;
+  });
+
+  // Zone reference rings (mm → SVG radius)
+  const slowR    = mmToTipR(thresholds.slow);
+  const cautionR = mmToTipR(thresholds.caution);
+  const dangerR  = mmToTipR(thresholds.danger);
+
+  // Output dims
+  const scale = xsmini ? 0.5 : mini ? 0.7 : 1;
+  const baseW = 260;
+  const vw = Math.round(baseW * scale);
+  const vh = Math.round(baseW * (vbH / 260) * scale);
 
   return (
     <svg
-      viewBox="0 0 300 310"
+      viewBox={`0 0 260 ${vbH}`}
       {...(fluid
         ? { className: 'w-full h-auto', style: { display: 'block' } }
-        : { width: vw, height: vh, className: 'w-full', style: { maxHeight: xsmini ? 132 : mini ? 198 : 310 } }
+        : { width: vw, height: vh, className: 'w-full', style: { maxHeight: xsmini ? 110 : mini ? 170 : 260 } }
       )}
     >
       <defs>
-        <filter id="glow-s" x="-50%" y="-50%" width="200%" height="200%">
-          <feGaussianBlur stdDeviation="3" result="blur" />
-          <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+        <filter id="lane-glow" x="-60%" y="-60%" width="220%" height="220%">
+          <feGaussianBlur stdDeviation="3" result="b" />
+          <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
         </filter>
-        <filter id="glow-m" x="-50%" y="-50%" width="200%" height="200%">
-          <feGaussianBlur stdDeviation="5" result="blur" />
-          <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+        <filter id="lane-glow-l" x="-100%" y="-100%" width="300%" height="300%">
+          <feGaussianBlur stdDeviation="5" result="b" />
+          <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
         </filter>
-        <filter id="glow-l" x="-100%" y="-100%" width="300%" height="300%">
-          <feGaussianBlur stdDeviation="7" result="blur" />
-          <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
-        </filter>
-        <radialGradient id="body-grad" cx="50%" cy="40%" r="60%">
-          <stop offset="0%"   stopColor="#2d3748" />
-          <stop offset="100%" stopColor="#1a202c" />
+        <radialGradient id="floor-grad" cx="50%" cy="50%" r="55%">
+          <stop offset="0%"   stopColor="#0f172a" stopOpacity="0" />
+          <stop offset="70%"  stopColor="#0f172a" stopOpacity="0.4" />
+          <stop offset="100%" stopColor="#020617" stopOpacity="0.85" />
         </radialGradient>
       </defs>
 
-      {/* ── Zone reference rings ── */}
-      <circle cx={cx} cy={cy} r={slowR}    fill="none" stroke="#fbbf2418" strokeWidth="1.5" strokeDasharray="5 3" />
-      <circle cx={cx} cy={cy} r={cautionR} fill="none" stroke="#fb923c18" strokeWidth="1.5" strokeDasharray="5 3" />
-      <circle cx={cx} cy={cy} r={dangerR}  fill="none" stroke="#f8717120" strokeWidth="1.5" strokeDasharray="4 2" />
+      {/* Soft floor backdrop */}
+      <circle cx={cx} cy={cy} r={TIP_MAX + 10} fill="url(#floor-grad)" />
 
-      {/* ── Guide lines (full reach, dim dashed) ── */}
-      {BEAMS.map(({ key, ox, oy, dx, dy }) => (
-        <line key={`guide-${key}`}
-          x1={ox} y1={oy}
-          x2={ox + dx * MAX_GUIDE_PX} y2={oy + dy * MAX_GUIDE_PX}
-          stroke="#374151" strokeWidth="1" strokeDasharray="3 3" strokeOpacity="0.7"
-        />
-      ))}
+      {/* Zone reference rings */}
+      <circle cx={cx} cy={cy} r={slowR}    fill="none" stroke="#fbbf2425" strokeWidth="1" strokeDasharray="4 3" />
+      <circle cx={cx} cy={cy} r={cautionR} fill="none" stroke="#fb923c30" strokeWidth="1" strokeDasharray="4 3" />
+      <circle cx={cx} cy={cy} r={dangerR}  fill="none" stroke="#f8717135" strokeWidth="1.2" strokeDasharray="3 2" />
 
-      {/* ── ToF Beams ── */}
-      {BEAMS.map(({ key, bit, ox, oy, dx, dy, lx, ly, lAnchor, shortLabel }) => {
+      {/* Spokes for sensor angles */}
+      {LANES.map(({ key, angle }) => {
+        const rad = ((angle - 90) * Math.PI) / 180;
+        const x2 = cx + Math.cos(rad) * TIP_MAX;
+        const y2 = cy + Math.sin(rad) * TIP_MAX;
+        return (
+          <line key={`spoke-${key}`}
+            x1={cx} y1={cy} x2={x2} y2={y2}
+            stroke="#1e293b" strokeWidth="0.6" strokeOpacity="0.6"
+          />
+        );
+      })}
+
+      {/* Real robot top-down photo, rotated −90° so front aligns with up */}
+      <image
+        href="/robots/robot_top_view.png"
+        x={photoX} y={photoY}
+        width={photoW} height={photoH}
+        transform={`rotate(-90 ${cx} ${cy})`}
+        preserveAspectRatio="xMidYMid meet"
+      />
+
+      {/* Heading chevron above chassis */}
+      <polygon
+        points={`${cx},${cy - CHASSIS_R - 8} ${cx - 6},${cy - CHASSIS_R + 1} ${cx + 6},${cy - CHASSIS_R + 1}`}
+        fill="#60a5fa" opacity="0.9" filter="url(#lane-glow)"
+      />
+
+      {/* Lane markers */}
+      {LANES.map(({ key, bit, angle, shortLabel }) => {
         const raw = tof[key] as number | undefined;
-        // Firmware v3.1+: valid_mask bit cleared = lane unread on this frame
-        // (mux fault, sensor not initialised, or status!=0). Treat as unknown
-        // so the operator doesn't read 9999 as "no obstacle". Older firmware
-        // omits the field entirely → mask defaults to all-valid (0x3F).
         const mask = tof.valid_mask;
-        const isInvalid = mask !== undefined && (mask & (1 << bit)) === 0;
+        const maskInvalid = mask !== undefined && (mask & (1 << bit)) === 0;
+        const rawInvalid  = raw !== undefined && raw > 0 && raw < MIN_VALID_TOF_MM;
+        const zeroInvalid = raw === 0;
+        const noData      = raw === undefined;
+        const isInvalid   = maskInvalid || rawInvalid || zeroInvalid || noData;
         const zone: SafetyZone = isInvalid ? 'safe' : distToZone(raw ?? 9999, thresholds);
-        const color = isInvalid ? '#6b7280' : Z[zone].hex;
-        const px = distToPx(raw && raw < 8000 ? raw : SCALE_MM);
-        const ex  = ox + dx * px;
-        const ey  = oy + dy * px;
-        const sw  = BEAM_WIDTH[zone];
-        const gwW = BEAM_GLOW[zone];
-        const gwA = BEAM_ALPHA[zone];
-        const isDanger  = zone === 'danger';
-        const isAlarm   = zone === 'danger' || zone === 'caution';
-        const glowId    = isDanger ? 'glow-l' : isAlarm ? 'glow-m' : 'glow-s';
-        const dotR      = isDanger ? 6 : isAlarm ? 5 : 3.5;
-        const distText  = isInvalid ? '?' : fmtMm(raw);
+        const color = isInvalid ? '#475569' : Z[zone].hex;
+        const isAlarm   = !isInvalid && (zone === 'danger' || zone === 'caution');
+        const isDanger  = !isInvalid && zone === 'danger';
+
+        const tipR = isInvalid ? TIP_MIN : mmToTipR(raw ?? RANGE_MM);
+        const rad  = ((angle - 90) * Math.PI) / 180;
+
+        // Tail anchor sits on chassis edge
+        const tailR = CHASSIS_R;
+        const ax = cx + Math.cos(rad) * tailR;
+        const ay = cy + Math.sin(rad) * tailR;
+        const tx = cx + Math.cos(rad) * tipR;
+        const ty = cy + Math.sin(rad) * tipR;
+
+        // Label anchored at fixed outer ring slot
+        const labelR = TIP_MAX + 10;
+        const lx = cx + Math.cos(rad) * labelR;
+        const ly = cy + Math.sin(rad) * labelR;
+        const anchor: 'start' | 'middle' | 'end' =
+          Math.abs(Math.cos(rad)) < 0.25 ? 'middle' : Math.cos(rad) > 0 ? 'start' : 'end';
+        const labelDy = Math.sin(rad) > 0.25 ? 6 : Math.sin(rad) < -0.25 ? -2 : 3;
+        const distText = isInvalid ? '?' : fmtMm(raw);
 
         return (
           <g key={key}>
-            {/* Wide soft glow */}
-            <line x1={ox} y1={oy} x2={ex} y2={ey}
-              stroke={color} strokeWidth={gwW} strokeOpacity={gwA} strokeLinecap="round" />
-
-            {/* Main beam */}
-            <line x1={ox} y1={oy} x2={ex} y2={ey}
-              stroke={color} strokeWidth={sw} strokeOpacity={0.95} strokeLinecap="round"
-              filter={isAlarm ? `url(#${glowId})` : undefined}
+            {/* Beam segment */}
+            <line x1={ax} y1={ay} x2={tx} y2={ty}
+              stroke={color} strokeWidth={isAlarm ? 3 : 2} strokeOpacity={isInvalid ? 0.35 : 0.85}
+              strokeLinecap="round"
+              filter={isAlarm ? 'url(#lane-glow)' : undefined}
             />
-
-            {/* Endpoint dot */}
-            <circle cx={ex} cy={ey} r={dotR} fill={color} opacity="0.95"
-              filter={isAlarm ? `url(#${glowId})` : undefined}
+            {/* Tip dot */}
+            <circle cx={tx} cy={ty} r={isDanger ? 5 : isAlarm ? 4.2 : 3.2}
+              fill={color} opacity={isInvalid ? 0.5 : 0.95}
+              filter={isAlarm ? 'url(#lane-glow)' : undefined}
             />
-
-            {/* Pulse ring for alarm zones */}
-            {isAlarm && (
-              <circle cx={ex} cy={ey} r={dotR + 5} fill="none"
-                stroke={color} strokeWidth="1.5" opacity="0.35" />
+            {/* Danger pulse halo */}
+            {isDanger && (
+              <circle cx={tx} cy={ty} r="6" fill="none" stroke={color} strokeWidth="1.5">
+                <animate attributeName="r" values="6;14;6" dur="1.2s" repeatCount="indefinite" />
+                <animate attributeName="opacity" values="0.7;0;0.7" dur="1.2s" repeatCount="indefinite" />
+              </circle>
             )}
-
-            {/* Fixed label: distance value */}
-            <text x={lx} y={ly} textAnchor={lAnchor}
-              fontSize={xsmini ? 8 : mini ? 9 : 10} fontFamily="monospace" fontWeight="700"
-              fill={color} opacity="0.95">
-              {distText}
+            {/* Outer label */}
+            <text x={lx} y={ly + labelDy} textAnchor={anchor}
+              fontSize="9" fontFamily="ui-monospace, monospace" fontWeight="700"
+              fill={color}>
+              {distText}{!isInvalid && raw !== undefined && raw < 8000 ? <tspan fontSize="6" opacity="0.7"> mm</tspan> : null}
             </text>
-
-            {/* Fixed label: sensor name */}
-            <text x={lx} y={ly + (xsmini ? 9 : mini ? 10 : 11)} textAnchor={lAnchor}
-              fontSize={xsmini ? 6.5 : mini ? 7 : 8} fontFamily="ui-sans-serif, system-ui" fontWeight="400"
-              fill="#6b7280">
+            <text x={lx} y={ly + labelDy + 9} textAnchor={anchor}
+              fontSize="6.5" fontFamily="ui-sans-serif, system-ui"
+              fill="#64748b">
               {shortLabel}
             </text>
           </g>
         );
       })}
 
-      {/* ── Mecanum Wheels (4 corners) ── */}
-      {[
-        { x: 104, y: 119, flipped: false }, // FL
-        { x: 180, y: 119, flipped: true  }, // FR
-        { x: 104, y: 167, flipped: true  }, // BL
-        { x: 180, y: 167, flipped: false }, // BR
-      ].map(({ x, y, flipped }, i) => (
-        <g key={`wheel-${i}`}>
-          {/* Wheel body */}
-          <rect x={x} y={y} width={16} height={24} rx="3"
-            fill="#1a202c" stroke="#4a5568" strokeWidth="1.5" />
-          {/* Mecanum diagonal roller lines */}
-          {[0, 1, 2, 3].map(j => {
-            const yOff = 3 + j * 5;
-            return flipped
-              ? <line key={j} x1={x+2} y1={y+yOff+5} x2={x+12} y2={y+yOff} stroke="#4a5568" strokeWidth="1" />
-              : <line key={j} x1={x+2} y1={y+yOff} x2={x+12} y2={y+yOff+5} stroke="#4a5568" strokeWidth="1" />;
-          })}
+      {/* Empty-state overlay */}
+      {!hasAnyReading && (
+        <g>
+          <rect x={cx - 60} y={cy + CHASSIS_R + 10} width="120" height="20" rx="10"
+            fill="#0f172a" stroke="#334155" strokeWidth="1" opacity="0.92" />
+          <text x={cx} y={cy + CHASSIS_R + 24} textAnchor="middle"
+            fontSize="9" fontFamily="ui-sans-serif, system-ui" fontWeight="500"
+            fill="#94a3b8">
+            Đang chờ dữ liệu ToF…
+          </text>
         </g>
-      ))}
+      )}
 
-      {/* ── Robot body ── */}
-      {/* Drop shadow */}
-      <rect x={bx+3} y={by+3} width={bw} height={bh} rx="8" fill="#00000060" />
-
-      {/* Body fill */}
-      <rect x={bx} y={by} width={bw} height={bh} rx="8"
-        fill="url(#body-grad)" stroke="#4a5568" strokeWidth="1.5" />
-
-      {/* Body front highlight stripe */}
-      <rect x={bx} y={by} width={bw} height={28} rx="8"
-        fill="#ffffff08" />
-
-      {/* Front direction arrow (chevron) */}
-      <polygon
-        points={`${cx},${by-14} ${cx-9},${by-1} ${cx+9},${by-1}`}
-        fill="#60a5fa" opacity="0.95"
-        filter="url(#glow-s)"
-      />
-
-      {/* Center cross */}
-      <line x1={cx-10} y1={cy} x2={cx+10} y2={cy} stroke="#4a5568" strokeWidth="0.8" />
-      <line x1={cx} y1={cy-12} x2={cx} y2={cy+12} stroke="#4a5568" strokeWidth="0.8" />
-
-      {/* Logo text */}
-      <text x={cx} y={cy-3} textAnchor="middle"
-        fontSize="7.5" fontFamily="ui-monospace, monospace" fontWeight="700"
-        fill="#94a3b8" letterSpacing="1">K-PATROL</text>
-      <text x={cx} y={cy+9} textAnchor="middle"
-        fontSize="6.5" fontFamily="ui-sans-serif, system-ui"
-        fill="#475569">MECANUM 4WD</text>
-
-      {/* FRONT / BACK fixed direction labels */}
-      <text x={cx} y={by-22} textAnchor="middle"
-        fontSize="8" fontFamily="ui-sans-serif, system-ui" fontWeight="700"
-        fill="#60a5fa" letterSpacing="1">▲ FRONT</text>
-      <text x={cx} y={by+bh+17} textAnchor="middle"
-        fontSize="8" fontFamily="ui-sans-serif, system-ui"
-        fill="#475569" letterSpacing="1">▼ BACK</text>
-
-      {/* ── Zone legend (bottom strip) — 2 rows × 2 cols ── */}
-      {!isSmall && (
+      {/* Vietnamese legend (only at full size) */}
+      {showLegend && (
         <g>
           {([
-            ['#f87171', `DANGER <${thresholds.danger}`],
-            ['#fb923c', `CAUTION <${thresholds.caution}`],
-          ] as [string, string][]).map(([hex, label], i) => (
-            <g key={label} transform={`translate(${8 + i * 150}, 287)`}>
-              <circle cx="4" cy="-3" r="3.5" fill={hex} opacity="0.9" />
-              <text x="11" fontSize="7.5" fontFamily="ui-monospace, monospace" fill={hex} opacity="0.9">{label}</text>
-            </g>
-          ))}
-          {([
-            ['#fbbf24', `SLOW <${thresholds.slow}`],
-            ['#34d399', 'SAFE'],
-          ] as [string, string][]).map(([hex, label], i) => (
-            <g key={label} transform={`translate(${8 + i * 150}, 300)`}>
-              <circle cx="4" cy="-3" r="3.5" fill={hex} opacity="0.9" />
-              <text x="11" fontSize="7.5" fontFamily="ui-monospace, monospace" fill={hex} opacity="0.9">{label}</text>
-            </g>
-          ))}
+            ['#f87171', `Nguy hiểm <${thresholds.danger}mm`],
+            ['#fb923c', `Cảnh báo <${thresholds.caution}mm`],
+            ['#fbbf24', `Chậm <${thresholds.slow}mm`],
+            ['#34d399', 'An toàn'],
+          ] as [string, string][]).map(([hex, label], i) => {
+            const col = i % 2;
+            const row = Math.floor(i / 2);
+            return (
+              <g key={label} transform={`translate(${10 + col * 130}, ${145 + row * 12})`}>
+                <circle cx="4" cy="-3" r="3" fill={hex} opacity="0.9" />
+                <text x="11" y="0" fontSize="7.5" fontFamily="ui-sans-serif, system-ui" fill={hex} opacity="0.95">{label}</text>
+              </g>
+            );
+          })}
         </g>
       )}
     </svg>
@@ -463,84 +448,108 @@ export function SafetyStatusCard() {
 }
 
 // ── CompassRose ───────────────────────────────────────────────────────────────
+// Ground-robot heading display: rotating bezel + fixed top heading marker.
+// The robot silhouette in the centre is fixed (the operator's frame of reference);
+// the bezel spins by `-yaw` so the bezel's "N" tick sits under the top marker when
+// the robot points north.
 function CompassRose({ yaw, size = 160 }: { yaw: number; size?: number }) {
   const cx = size / 2, cy = size / 2, r = size / 2 - 4;
+  const tier = size >= 120 ? 'lg' : size >= 90 ? 'md' : 'sm';
+  const fontCardinal = tier === 'lg' ? 11 : tier === 'md' ? 9 : 7.5;
+  const tickLong  = tier === 'lg' ? 10 : tier === 'md' ? 8 : 6;
+  const tickShort = tier === 'lg' ? 5  : tier === 'md' ? 4 : 3;
+  const cardR     = r - (tier === 'lg' ? 22 : tier === 'md' ? 17 : 13);
+  const chassisW  = tier === 'lg' ? 22 : tier === 'md' ? 16 : 12;
+  const chassisH  = tier === 'lg' ? 30 : tier === 'md' ? 22 : 16;
+  const wheelW    = tier === 'lg' ? 5 : tier === 'md' ? 3.5 : 2.6;
+  const wheelH    = tier === 'lg' ? 8 : tier === 'md' ? 6 : 4.5;
 
   const cardinals = [
     { label: 'N', angle: 0,   fill: '#f87171' },
-    { label: 'E', angle: 90,  fill: '#94a3b8' },
-    { label: 'S', angle: 180, fill: '#64748b' },
-    { label: 'W', angle: 270, fill: '#94a3b8' },
+    { label: 'E', angle: 90,  fill: '#cbd5e1' },
+    { label: 'S', angle: 180, fill: '#94a3b8' },
+    { label: 'W', angle: 270, fill: '#cbd5e1' },
   ];
 
   return (
     <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size}>
       <defs>
-        <radialGradient id="compass-bg" cx="50%" cy="50%" r="50%">
+        <radialGradient id={`compass-bg-${size}`} cx="50%" cy="45%" r="55%">
           <stop offset="0%"   stopColor="#1e293b" />
-          <stop offset="100%" stopColor="#0f172a" />
+          <stop offset="100%" stopColor="#020617" />
         </radialGradient>
-        <filter id="needle-glow">
+        <filter id={`compass-glow-${size}`}>
           <feGaussianBlur stdDeviation="2" result="blur" />
           <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
         </filter>
       </defs>
 
-      {/* Outer bezel */}
-      <circle cx={cx} cy={cy} r={r+2} fill="none" stroke="#334155" strokeWidth="3" />
-      {/* Background */}
-      <circle cx={cx} cy={cy} r={r} fill="url(#compass-bg)" />
+      {/* Outer bezel ring */}
+      <circle cx={cx} cy={cy} r={r+1.5} fill="none" stroke="#1e293b" strokeWidth="2.5" />
+      <circle cx={cx} cy={cy} r={r}     fill={`url(#compass-bg-${size})`} stroke="#334155" strokeWidth="1" />
 
-      {/* Degree tick marks (every 10°, major every 30°) */}
-      {Array.from({ length: 36 }, (_, i) => {
-        const a = (i * 10 * Math.PI) / 180;
-        const isMajor = i % 3 === 0;
-        const r1 = r - (isMajor ? 12 : 7);
-        const r2 = r - 2;
-        return (
-          <line key={i}
-            x1={cx + r1 * Math.sin(a)} y1={cy - r1 * Math.cos(a)}
-            x2={cx + r2 * Math.sin(a)} y2={cy - r2 * Math.cos(a)}
-            stroke={isMajor ? '#475569' : '#334155'}
-            strokeWidth={isMajor ? 1.5 : 0.8}
-          />
-        );
-      })}
-
-      {/* Cardinal labels */}
-      {cardinals.map(({ label, angle, fill }) => {
-        const a = (angle * Math.PI) / 180;
-        const lr = r - 22;
-        return (
-          <text key={label}
-            x={cx + lr * Math.sin(a)} y={cy - lr * Math.cos(a) + 4}
-            textAnchor="middle" fontSize="11" fontWeight="700"
-            fontFamily="ui-sans-serif, system-ui" fill={fill}>
-            {label}
-          </text>
-        );
-      })}
-
-      {/* Rotating needle group */}
-      <g transform={`rotate(${yaw}, ${cx}, ${cy})`}>
-        {/* North half (red) */}
-        <polygon
-          points={`${cx},${cy - r + 16} ${cx - 7},${cy + 8} ${cx + 7},${cy + 8}`}
-          fill="#f87171"
-          filter="url(#needle-glow)"
-          opacity="0.95"
-        />
-        {/* South half (slate) */}
-        <polygon
-          points={`${cx},${cy + r - 16} ${cx - 7},${cy - 8} ${cx + 7},${cy - 8}`}
-          fill="#334155"
-          opacity="0.95"
-        />
+      {/* Rotating bezel: bezel spins by −yaw so its "N" stays at true north */}
+      <g transform={`rotate(${-yaw} ${cx} ${cy})`}>
+        {/* Tick marks every 10°, major every 30° */}
+        {Array.from({ length: 36 }, (_, i) => {
+          const a = (i * 10 * Math.PI) / 180;
+          const isMajor = i % 3 === 0;
+          const r1 = r - (isMajor ? tickLong : tickShort);
+          const r2 = r - 2;
+          return (
+            <line key={i}
+              x1={cx + r1 * Math.sin(a)} y1={cy - r1 * Math.cos(a)}
+              x2={cx + r2 * Math.sin(a)} y2={cy - r2 * Math.cos(a)}
+              stroke={isMajor ? '#64748b' : '#334155'}
+              strokeWidth={isMajor ? 1.3 : 0.7}
+            />
+          );
+        })}
+        {/* Cardinal labels rotating with bezel */}
+        {cardinals.map(({ label, angle, fill }) => {
+          const a = (angle * Math.PI) / 180;
+          return (
+            <text key={label}
+              x={cx + cardR * Math.sin(a)} y={cy - cardR * Math.cos(a) + fontCardinal * 0.35}
+              textAnchor="middle"
+              fontSize={fontCardinal} fontWeight="700"
+              fontFamily="ui-sans-serif, system-ui" fill={fill}>
+              {label}
+            </text>
+          );
+        })}
       </g>
 
-      {/* Center cap */}
-      <circle cx={cx} cy={cy} r="6" fill="#1e293b" stroke="#64748b" strokeWidth="1.5" />
-      <circle cx={cx} cy={cy} r="3" fill="#94a3b8" />
+      {/* Fixed heading marker (chevron at top, robot's nose direction) */}
+      <polygon
+        points={`${cx},${cy - r + 1} ${cx - 4.5},${cy - r + 9} ${cx + 4.5},${cy - r + 9}`}
+        fill="#22d3ee" opacity="0.95"
+        filter={`url(#compass-glow-${size})`}
+      />
+
+      {/* Centre robot silhouette (top-down chassis, always facing UP) */}
+      <g>
+        {/* Chassis body */}
+        <rect x={cx - chassisW / 2} y={cy - chassisH / 2}
+          width={chassisW} height={chassisH} rx={chassisW * 0.18}
+          fill="#1e293b" stroke="#475569" strokeWidth="1" />
+        {/* Front sensor strip (cyan) */}
+        <rect x={cx - chassisW / 2 + 2} y={cy - chassisH / 2 + 1.5}
+          width={chassisW - 4} height={1.5} rx="0.5"
+          fill="#22d3ee" opacity="0.85" />
+        {/* 4 mecanum wheels */}
+        {[
+          { x: cx - chassisW / 2 - wheelW * 0.45, y: cy - chassisH / 2 + chassisH * 0.15 },
+          { x: cx + chassisW / 2 - wheelW * 0.55, y: cy - chassisH / 2 + chassisH * 0.15 },
+          { x: cx - chassisW / 2 - wheelW * 0.45, y: cy + chassisH / 2 - chassisH * 0.15 - wheelH },
+          { x: cx + chassisW / 2 - wheelW * 0.55, y: cy + chassisH / 2 - chassisH * 0.15 - wheelH },
+        ].map((w, i) => (
+          <rect key={i} x={w.x} y={w.y} width={wheelW} height={wheelH} rx={wheelW * 0.25}
+            fill="#0f172a" stroke="#334155" strokeWidth="0.6" />
+        ))}
+        {/* Centre pivot dot */}
+        <circle cx={cx} cy={cy} r={Math.max(1.4, chassisW * 0.09)} fill="#94a3b8" />
+      </g>
     </svg>
   );
 }
@@ -579,63 +588,6 @@ function AttitudeBar({
       <div className="flex justify-between text-[8px] text-slate-700">
         <span>-{maxAngle}°</span><span>+{maxAngle}°</span>
       </div>
-    </div>
-  );
-}
-
-// ── ArtificialHorizon ─────────────────────────────────────────────────────────
-function ArtificialHorizon({ pitch, roll }: { pitch: number; roll: number }) {
-  // Horizon shifts up when pitching forward (positive pitch = nose up)
-  const horizonShift = (pitch / 90) * 28;
-
-  return (
-    <div className="rounded-xl overflow-hidden bg-slate-950 ring-1 ring-slate-700/50">
-      <svg viewBox="0 0 220 56" className="w-full" height="56">
-        <defs>
-          <clipPath id="horizon-clip">
-            <rect x="0" y="0" width="220" height="56" />
-          </clipPath>
-        </defs>
-
-        {/* Sky + Ground rotating with roll, shifting with pitch */}
-        <g clipPath="url(#horizon-clip)"
-          transform={`rotate(${-roll}, 110, 28) translate(0, ${-horizonShift})`}>
-          {/* Sky gradient */}
-          <rect x="-60" y="-60" width="340" height="92" fill="#0c1a2e" />
-          {/* Ground gradient */}
-          <rect x="-60" y="32" width="340" height="92" fill="#1c0e00" />
-          {/* Horizon line */}
-          <line x1="-60" y1="32" x2="340" y2="32" stroke="#475569" strokeWidth="1" />
-          {/* Pitch ladder marks */}
-          {[-10, -5, 5, 10].map(deg => {
-            const yOff = 32 - (deg / 90) * 28;
-            const lw = Math.abs(deg) === 10 ? 32 : 22;
-            return (
-              <g key={deg}>
-                <line x1={110 - lw} y1={yOff} x2={110 + lw} y2={yOff}
-                  stroke="#475569" strokeWidth="0.8" />
-                <text x={110 + lw + 4} y={yOff + 3} fontSize="6" fill="#475569"
-                  fontFamily="ui-monospace, monospace">{deg > 0 ? `+${deg}` : deg}°</text>
-              </g>
-            );
-          })}
-        </g>
-
-        {/* Fixed aircraft reticle */}
-        <line x1="62"  y1="28" x2="86"  y2="28" stroke="#fbbf24" strokeWidth="2.5" strokeLinecap="round" />
-        <line x1="134" y1="28" x2="158" y2="28" stroke="#fbbf24" strokeWidth="2.5" strokeLinecap="round" />
-        <line x1="110" y1="20" x2="110" y2="36" stroke="#fbbf24" strokeWidth="1.5" strokeLinecap="round" />
-        <circle cx="110" cy="28" r="4" fill="none" stroke="#fbbf24" strokeWidth="1.5" />
-
-        {/* Left & right labels */}
-        <text x="4"  y="14" fontSize="7" fill="#60a5fa" fontFamily="ui-sans-serif, system-ui">SKY</text>
-        <text x="4"  y="52" fontSize="7" fill="#92400e" fontFamily="ui-sans-serif, system-ui">GND</text>
-
-        {/* P/R readout */}
-        <text x="148" y="52" fontSize="7" fontFamily="ui-monospace, monospace" fill="#64748b">
-          P{pitch >= 0 ? '+' : ''}{pitch.toFixed(1)}° R{roll >= 0 ? '+' : ''}{roll.toFixed(1)}°
-        </text>
-      </svg>
     </div>
   );
 }

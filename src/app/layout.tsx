@@ -5,8 +5,11 @@ import { MQTTProvider } from '@/providers/MQTTProvider';
 import { AuthProvider } from '@/providers/AuthProvider';
 import { RobotProvider } from '@/providers/RobotProvider';
 import { AppModeProvider } from '@/providers/AppModeProvider';
+import { AlarmProvider } from '@/providers/AlarmProvider';
 import { I18nProvider } from '@/lib/i18n';
 import { ServiceWorkerRegister } from '@/components/ServiceWorkerRegister';
+import { RootErrorBoundary } from '@/components/RootErrorBoundary';
+import { GlobalAutoCancelFAB } from '@/components/layout/GlobalAutoCancelFAB';
 
 export const metadata: Metadata = {
   title: 'K-Patrol Control',
@@ -55,19 +58,27 @@ export default function RootLayout({
         >
           Chuyển đến nội dung chính
         </a>
-        <I18nProvider>
-          <AppModeProvider>
-            <AuthProvider>
-              <RobotProvider>
-                <MQTTProvider>
-                  <ToastProvider>
-                    <main id="main-content">{children}</main>
-                  </ToastProvider>
-                </MQTTProvider>
-              </RobotProvider>
-            </AuthProvider>
-          </AppModeProvider>
-        </I18nProvider>
+        <RootErrorBoundary>
+          <I18nProvider>
+            <AppModeProvider>
+              <AuthProvider>
+                <RobotProvider>
+                  <MQTTProvider>
+                    <ToastProvider>
+                      <AlarmProvider>
+                        <main id="main-content">{children}</main>
+                        {/* V5.15c5: always-on auto-mode cancel button so
+                            the operator can abort line-follow / patrol
+                            from any view, not just the cockpit. */}
+                        <GlobalAutoCancelFAB />
+                      </AlarmProvider>
+                    </ToastProvider>
+                  </MQTTProvider>
+                </RobotProvider>
+              </AuthProvider>
+            </AppModeProvider>
+          </I18nProvider>
+        </RootErrorBoundary>
         <ServiceWorkerRegister />
       </body>
     </html>

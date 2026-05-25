@@ -53,7 +53,7 @@ export function QuickActions() {
       <ActionButton
         icon={<Radio className="w-6 h-6" />}
         label="Chế độ Thủ công"
-        onClick={() => sendNavCommand('manual')}
+        onClick={() => sendNavCommand('MANUAL')}
         variant="success"
         disabled={!isRobotOnline}
       />
@@ -62,7 +62,7 @@ export function QuickActions() {
         label="Dừng auto"
         onClick={() => {
           if (mode === 'AUTO_GPS_WAYPOINT') sendGpsRoute('stop');
-          sendNavCommand('manual');
+          sendNavCommand('MANUAL');
         }}
         disabled={!isRobotOnline || !isAuto}
       />
@@ -75,8 +75,8 @@ export function QuickActions() {
       />
       <ActionButton
         icon={<RotateCcw className="w-6 h-6" />}
-        label="Clear khẩn"
-        onClick={() => sendNavCommand('clear_emergency')}
+        label="Xoá khẩn cấp"
+        onClick={() => sendNavCommand('MANUAL', { action: 'clear_emergency' })}
         disabled={!isRobotOnline || mode !== 'EMERGENCY'}
       />
     </div>

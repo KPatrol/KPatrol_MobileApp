@@ -63,10 +63,14 @@ export function PatrolPanel() {
   const [draftRoute, setDraftRoute] = useState<GPSWaypoint[]>([]);
 
   function switchMode(mode: NavMode) {
-    if (mode === 'MANUAL')                  sendNavCommand('manual');
-    else if (mode === 'AUTO_FREE_COVERAGE') sendNavCommand('auto_free_coverage_start');
-    else if (mode === 'AUTO_LINE_FOLLOW')   sendNavCommand('auto_line_follow_start');
-    else if (mode === 'AUTO_GPS_WAYPOINT')  sendNavCommand('auto_gps_waypoint_start');
+    // Pi nav_command handler dispatches on `mode` field (uppercase name) —
+    // older verb-style payloads like "auto_line_follow_start" fell through
+    // to set_mode() as unknown because the alias table only maps mode names.
+    // Send the canonical NavMode value here.
+    if (mode === 'MANUAL')                  sendNavCommand('MANUAL');
+    else if (mode === 'AUTO_FREE_COVERAGE') sendNavCommand('AUTO_FREE_COVERAGE');
+    else if (mode === 'AUTO_LINE_FOLLOW')   sendNavCommand('AUTO_LINE_FOLLOW');
+    else if (mode === 'AUTO_GPS_WAYPOINT')  sendNavCommand('AUTO_GPS_WAYPOINT');
     else if (mode === 'EMERGENCY')          emergencyStop();
   }
 
@@ -154,7 +158,7 @@ export function PatrolPanel() {
 
         {currentMode === 'EMERGENCY' && (
           <button
-            onClick={() => sendNavCommand('clear_emergency')}
+            onClick={() => sendNavCommand('MANUAL', { action: 'clear_emergency' })}
             disabled={!isRobotOnline}
             className="w-full mt-3 flex items-center justify-center gap-2 py-2.5 rounded-xl bg-yellow-600/20 border border-yellow-500/40 text-yellow-300 font-medium text-sm hover:bg-yellow-600/30 transition-colors disabled:opacity-40"
           >

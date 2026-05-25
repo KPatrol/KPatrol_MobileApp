@@ -1,0 +1,243 @@
+'use client';
+
+import { useCallback, useMemo, useState } from 'react';
+import {
+  Bell,
+  BellOff,
+  Droplets,
+  Thermometer,
+  Cpu,
+  ShieldAlert,
+  Loader2,
+  Power,
+} from 'lucide-react';
+import { useAlarmContext } from '@/providers/AlarmProvider';
+import { useRobotContext } from '@/providers/RobotProvider';
+import { useToast } from '@/components/ui/Toast';
+import { robotsApi } from '@/lib/api';
+import { cn } from '@/lib/utils';
+
+/**
+ * V5.6 PeripheralPanel — single dashboard card for the D1 R32 peripheral hub:
+ *
+ *   ┌── Còi đèn cảnh báo ──────────────────────────────────┐
+ *   │  [light icon]  Trạng thái: ON       [ON] [OFF]        │
+ *   │  Watchdog 5 s tự tắt nếu PWA mất kết nối               │
+ *   └────────────────────────────────────────────────────────┘
+ *   ┌── Môi trường ─────────────────────────────────────────┐
+ *   │  Nhiệt độ:  30.3 °C       Độ ẩm: 95 %                  │
+ *   │  Cảm biến DHT11 trên D1 R32                            │
+ *   └────────────────────────────────────────────────────────┘
+ *   ┌── Trạng thái hub ─────────────────────────────────────┐
+ *   │  fw v2.0   heap 304 KB   last seen 1 s trước           │
+ *   └────────────────────────────────────────────────────────┘
+ *
+ * Reads state from `AlarmProvider.peripherals` (push'ed via Socket.IO) and
+ * sends control commands through `robotsApi.peripheralCommand`. No local
+ * state mirror — the source of truth is always the latest Pi push, so a
+ * toggle that fails silently won't leave the UI lying about the relay state.
+ */
+export function PeripheralPanel() {
+  const { peripherals } = useAlarmContext();
+  const { selectedRobot } = useRobotContext();
+  const { addToast } = useToast();
+  const [busy, setBusy] = useState<'on' | 'off' | 'toggle' | 'test' | null>(null);
+
+  const robotId = selectedRobot?.id ?? null;
+
+  const relayOn = Boolean(peripherals?.relay);
+  const watchdogArmed = Boolean(peripherals?.watchdog_armed);
+  const connected = Boolean(peripherals?.connected);
+  const tempC = peripherals?.temperature_c ?? null;
+  const humi = peripherals?.humidity_pct ?? null;
+  const dhtOff = Boolean(peripherals?.dht_disabled);
+
+  const sendRelay = useCallback(
+    async (state: 'on' | 'off' | 'toggle' | 'test') => {
+      if (!robotId) return;
+      setBusy(state);
+      try {
+        const res = await robotsApi.peripheralCommand(robotId, {
+          action: 'relay',
+          state,
+        });
+        if (!res?.ok) {
+          addToast({
+            type: 'error',
+            title: 'Không gửi được lệnh',
+            message: 'MQTT broker chưa kết nối',
+          });
+        }
+      } catch (err: any) {
+        addToast({
+          type: 'error',
+          title: 'Lệnh relay thất bại',
+          message: err?.message ?? 'Lỗi không xác định',
+        });
+      } finally {
+        setBusy(null);
+      }
+    },
+    [robotId, addToast],
+  );
+
+  const lastSeenText = useMemo(() => {
+    if (!peripherals?.last_seen_ms) return '—';
+    const dt = Date.now() - peripherals.last_seen_ms;
+    if (dt < 0) return 'vừa xong';
+    if (dt < 5_000) return 'vừa xong';
+    if (dt < 60_000) return `${Math.floor(dt / 1000)} s trước`;
+    if (dt < 3_600_000) return `${Math.floor(dt / 60_000)} phút trước`;
+    return `${Math.floor(dt / 3_600_000)} giờ trước`;
+  }, [peripherals?.last_seen_ms]);
+
+  // No peripheral data yet — empty placeholder rather than misleading values.
+  if (!peripherals) {
+    return (
+      <div className="rounded-xl border border-dark-border bg-dark-card p-4 space-y-2">
+        <div className="flex items-center gap-2 text-dark-muted">
+          <Cpu className="w-4 h-4" />
+          <span className="text-sm">Hub ngoại vi</span>
+        </div>
+        <p className="text-xs text-dark-muted">
+          Chưa nhận dữ liệu từ board phụ kiện. Kiểm tra cáp USB CH340G và udev
+          symlink <code>/dev/kpatrol-periph</code>.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {/* ── Còi đèn cảnh báo ─────────────────────────────────── */}
+      <div className={cn(
+        'rounded-xl border p-4 transition-colors',
+        relayOn ? 'border-amber-400/60 bg-amber-500/10' : 'border-dark-border bg-dark-card',
+      )}>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className={cn(
+              'w-10 h-10 rounded-full flex items-center justify-center',
+              relayOn ? 'bg-amber-500/30 text-amber-300' : 'bg-dark-surface text-dark-muted',
+            )}>
+              {relayOn ? <Bell className="w-5 h-5" /> : <BellOff className="w-5 h-5" />}
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-dark-text">Còi đèn cảnh báo</p>
+              <p className="text-xs text-dark-muted">
+                {relayOn ? (
+                  <span className="text-amber-300 font-medium">ĐANG BẬT — đèn 12V + còi</span>
+                ) : (
+                  'Tắt'
+                )}
+                {watchdogArmed && (
+                  <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px]">
+                    Tự tắt sau 5s
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={!connected || busy !== null}
+              onClick={() => sendRelay('on')}
+              className={cn(
+                'inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium',
+                'border transition-colors min-h-[36px]',
+                relayOn
+                  ? 'bg-amber-500 text-white border-amber-500'
+                  : 'bg-dark-surface text-dark-text border-dark-border hover:bg-dark-border',
+                (!connected || busy !== null) && 'opacity-50 cursor-not-allowed',
+              )}
+            >
+              {busy === 'on' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Power className="w-3 h-3" />}
+              BẬT
+            </button>
+            <button
+              type="button"
+              disabled={!connected || busy !== null}
+              onClick={() => sendRelay('off')}
+              className={cn(
+                'inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium',
+                'border transition-colors min-h-[36px]',
+                !relayOn
+                  ? 'bg-dark-border text-dark-text border-dark-border'
+                  : 'bg-dark-surface text-dark-text border-dark-border hover:bg-dark-border',
+                (!connected || busy !== null) && 'opacity-50 cursor-not-allowed',
+              )}
+            >
+              {busy === 'off' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Power className="w-3 h-3" />}
+              TẮT
+            </button>
+          </div>
+        </div>
+        {!connected && (
+          <div className="mt-3 flex items-center gap-2 text-xs text-status-error">
+            <ShieldAlert className="w-3.5 h-3.5" />
+            Board phụ kiện đang offline — không gửi lệnh được.
+          </div>
+        )}
+      </div>
+
+      {/* ── Cảm biến môi trường (DHT11) ──────────────────────── */}
+      <div className="rounded-xl border border-dark-border bg-dark-card p-4">
+        <div className="flex items-center gap-2 mb-3">
+          <Thermometer className="w-4 h-4 text-cyan-300" />
+          <span className="text-sm font-semibold text-dark-text">Môi trường</span>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="flex items-center gap-2 p-2 rounded-lg bg-dark-surface">
+            <Thermometer className="w-4 h-4 text-amber-300" />
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-dark-muted">Nhiệt độ</p>
+              <p className="text-base font-semibold text-dark-text">
+                {dhtOff ? <span className="text-status-error text-sm">Sensor lỗi</span> :
+                  tempC !== null ? `${tempC.toFixed(1)}°C` : '—'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 p-2 rounded-lg bg-dark-surface">
+            <Droplets className="w-4 h-4 text-blue-300" />
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-dark-muted">Độ ẩm</p>
+              <p className="text-base font-semibold text-dark-text">
+                {dhtOff ? <span className="text-status-error text-sm">—</span> :
+                  humi !== null ? `${Math.round(humi)}%` : '—'}
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ── Trạng thái hub ────────────────────────────────────── */}
+      <div className="rounded-xl border border-dark-border bg-dark-card p-4">
+        <div className="flex items-center gap-2 mb-2">
+          <Cpu className="w-4 h-4 text-kpatrol-400" />
+          <span className="text-sm font-semibold text-dark-text">Hub ngoại vi</span>
+          <span className={cn(
+            'ml-auto text-[10px] px-1.5 py-0.5 rounded-full font-medium',
+            connected
+              ? 'bg-status-success/20 text-status-success'
+              : 'bg-status-error/20 text-status-error',
+          )}>
+            {connected ? 'ONLINE' : 'OFFLINE'}
+          </span>
+        </div>
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+          <dt className="text-dark-muted">Firmware</dt>
+          <dd className="text-dark-text font-mono">{peripherals.fw_version || '—'}</dd>
+          <dt className="text-dark-muted">Free heap</dt>
+          <dd className="text-dark-text font-mono">
+            {peripherals.free_heap ? `${Math.round(peripherals.free_heap / 1024)} KB` : '—'}
+          </dd>
+          <dt className="text-dark-muted">Relay polarity</dt>
+          <dd className="text-dark-text font-mono">{peripherals.relay_polarity || '—'}</dd>
+          <dt className="text-dark-muted">Last seen</dt>
+          <dd className="text-dark-text">{lastSeenText}</dd>
+        </dl>
+      </div>
+    </div>
+  );
+}

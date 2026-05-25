@@ -9,13 +9,14 @@ import { ControlView } from '@/components/views/ControlView';
 import { CameraView } from '@/components/views/CameraView';
 import { PatrolView } from '@/components/views/PatrolView';
 import { AlertView } from '@/components/views/AlertView';
+import { AlarmRulesView } from '@/components/views/AlarmRulesView';
 import { HistoryView } from '@/components/views/HistoryView';
 import { SettingsView } from '@/components/views/SettingsView';
 import { useRobotContext } from '@/providers/RobotProvider';
 import { useAuthContext } from '@/providers/AuthProvider';
 import { Loader2 } from 'lucide-react';
 
-type ViewType = 'dashboard' | 'control' | 'camera' | 'patrol' | 'alerts' | 'history' | 'settings';
+type ViewType = 'dashboard' | 'control' | 'camera' | 'patrol' | 'alerts' | 'alarmRules' | 'history' | 'settings';
 
 export default function Home() {
   const router = useRouter();
@@ -59,6 +60,8 @@ export default function Home() {
         return <PatrolView />;
       case 'alerts':
         return <AlertView />;
+      case 'alarmRules':
+        return <AlarmRulesView />;
       case 'history':
         return <HistoryView />;
       case 'settings':
@@ -100,6 +103,7 @@ function getViewTitle(view: ViewType): string {
     camera: 'Camera',
     patrol: 'Bản đồ & Tuần tra',
     alerts: 'Cảnh báo AI',
+    alarmRules: 'Cảnh báo còi/đèn',
     history: 'Lịch sử',
     settings: 'Cài đặt',
   };

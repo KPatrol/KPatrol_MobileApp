@@ -4,6 +4,7 @@ import Image from 'next/image';
 import {
   Activity,
   Battery,
+  BellRing,
   ChevronDown,
   Gamepad2,
   HelpCircle,
@@ -30,7 +31,7 @@ import {
 import { cn, formatDuration, sanitizeUptime } from '@/lib/utils';
 import { useRobotStore, type QuickActionId } from '@/store/robotStore';
 
-type ViewType = 'dashboard' | 'control' | 'camera' | 'patrol' | 'alerts' | 'history' | 'settings';
+type ViewType = 'dashboard' | 'control' | 'camera' | 'patrol' | 'alerts' | 'alarmRules' | 'history' | 'settings';
 
 interface SidebarProps {
   currentView: ViewType;
@@ -53,7 +54,8 @@ export function Sidebar({ currentView, onViewChange, isOpen, onClose }: SidebarP
   const [showRobotDetails, setShowRobotDetails] = useState(false);
 
   const isConnected = mqtt.isRobotOnline || store.isConnected;
-  const batteryLevel = mqtt.robotStatus?.battery ?? store.batteryLevel;
+  const batteryLevel: number | null = mqtt.robotStatus?.battery ?? store.batteryLevel;
+  const batteryKnown = typeof batteryLevel === 'number' && batteryLevel >= 0;
   const temperature = mqtt.robotStatus?.temperature ?? store.temperature;
   const uptime = sanitizeUptime(mqtt.robotStatus?.uptime);
   const latency = mqtt.lastHeartbeat ? Date.now() - mqtt.lastHeartbeat : null;
@@ -73,6 +75,7 @@ export function Sidebar({ currentView, onViewChange, isOpen, onClose }: SidebarP
     { id: 'camera', label: 'Camera', icon: Video, badge: 'LIVE', badgeTone: 'live' },
     { id: 'patrol', label: 'Bản đồ & Tuần tra', icon: Navigation, badge: null },
     { id: 'alerts', label: 'Cảnh báo AI', icon: ShieldAlert, badge: alertBadge?.text ?? null, badgeTone: alertBadge?.tone },
+    { id: 'alarmRules', label: 'Cảnh báo còi/đèn', icon: BellRing, badge: null },
     { id: 'history', label: 'Lịch sử', icon: History, badge: null },
     { id: 'settings', label: 'Cài đặt', icon: Settings, badge: null },
   ];
@@ -385,18 +388,18 @@ export function Sidebar({ currentView, onViewChange, isOpen, onClose }: SidebarP
               className="w-full p-3 flex items-center gap-3"
             >
               <div className="relative">
-                <div className="relative w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-500/20 to-blue-600/20 ring-1 ring-cyan-400/40 shadow-[0_0_14px_rgba(34,211,238,0.3)] overflow-hidden">
+                <div className="relative w-16 h-16 rounded-xl bg-gradient-to-br from-cyan-500/20 to-blue-600/20 ring-1 ring-cyan-400/40 shadow-[0_0_14px_rgba(34,211,238,0.3)] overflow-hidden">
                   <Image
                     src="/robots/robot_top_view.png"
                     alt="K-Patrol robot"
                     fill
-                    sizes="48px"
-                    className="object-contain p-1 drop-shadow-[0_0_6px_rgba(34,211,238,0.55)]"
+                    sizes="64px"
+                    className="object-contain p-0.5 drop-shadow-[0_0_6px_rgba(34,211,238,0.55)]"
                   />
                 </div>
                 <div
                   className={cn(
-                    'absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full ring-2 ring-slate-950',
+                    'absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full ring-2 ring-slate-950',
                     isConnected
                       ? 'bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.8)] animate-pulse'
                       : 'bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.7)]'
@@ -427,29 +430,35 @@ export function Sidebar({ currentView, onViewChange, isOpen, onClose }: SidebarP
             {/* Expandable Details */}
             {showRobotDetails && (
               <div className="px-3 pb-3 space-y-3 animate-slide-up">
-                {/* Battery */}
+                {/* Battery — LFP 4S; "—" when firmware hasn't reported yet */}
                 <div className="flex items-center gap-2">
                   <Battery
                     className={cn(
                       'w-4 h-4',
-                      batteryLevel > 50
+                      !batteryKnown
+                        ? 'text-slate-500'
+                        : batteryLevel! > 50
                         ? 'text-emerald-300'
-                        : batteryLevel > 20
+                        : batteryLevel! > 20
                         ? 'text-amber-300'
                         : 'text-rose-300'
                     )}
                   />
                   <div className="flex-1">
                     <div className="flex items-center justify-between text-xs mb-1">
-                      <span className="text-[10px] uppercase tracking-widest text-slate-500">Pin</span>
-                      <span className="text-white font-bold">{batteryLevel}%</span>
+                      <span className="text-[10px] uppercase tracking-widest text-slate-500">Pin LFP</span>
+                      <span className="text-white font-bold">{batteryKnown ? `${batteryLevel}%` : '—'}</span>
                     </div>
-                    <Progress
-                      value={batteryLevel}
-                      max={100}
-                      size="sm"
-                      color={batteryLevel > 50 ? 'success' : batteryLevel > 20 ? 'warning' : 'error'}
-                    />
+                    {batteryKnown ? (
+                      <Progress
+                        value={batteryLevel!}
+                        max={100}
+                        size="sm"
+                        variant={batteryLevel! > 50 ? 'success' : batteryLevel! > 20 ? 'warning' : 'danger'}
+                      />
+                    ) : (
+                      <div className="w-full h-1 bg-dark-border rounded-full" />
+                    )}
                   </div>
                 </div>
 

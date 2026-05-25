@@ -39,7 +39,10 @@ export function Header({ onMenuClick, title }: HeaderProps) {
   const { alerts, markAllAlertsRead, markAlertRead, batteryLevel: storeBattery } = useRobotStore();
   const mqtt = useMQTT();
   const { user, logout } = useAuthContext();
-  const batteryLevel = mqtt.robotStatus?.battery ?? storeBattery;
+  // null until firmware reports first BAT: line. UI uses "—" placeholder
+  // instead of a fake percentage so operators don't trust stale data.
+  const batteryLevel: number | null = mqtt.robotStatus?.battery ?? storeBattery;
+  const batteryKnown = typeof batteryLevel === 'number' && batteryLevel >= 0;
   const isConnected = mqtt.isConnected;
   const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -64,15 +67,17 @@ export function Header({ onMenuClick, title }: HeaderProps) {
   };
 
   const getBatteryIcon = () => {
-    if (batteryLevel > 80) return <BatteryFull className="w-5 h-5" />;
-    if (batteryLevel > 50) return <BatteryMedium className="w-5 h-5" />;
-    if (batteryLevel > 20) return <BatteryLow className="w-5 h-5" />;
+    if (!batteryKnown) return <Battery className="w-5 h-5" />;
+    if (batteryLevel! > 80) return <BatteryFull className="w-5 h-5" />;
+    if (batteryLevel! > 50) return <BatteryMedium className="w-5 h-5" />;
+    if (batteryLevel! > 20) return <BatteryLow className="w-5 h-5" />;
     return <Battery className="w-5 h-5" />;
   };
 
   const getBatteryColor = () => {
-    if (batteryLevel > 50) return 'text-status-success';
-    if (batteryLevel > 20) return 'text-status-warning';
+    if (!batteryKnown) return 'text-dark-muted';
+    if (batteryLevel! > 50) return 'text-status-success';
+    if (batteryLevel! > 20) return 'text-status-warning';
     return 'text-status-error';
   };
 
@@ -126,18 +131,20 @@ export function Header({ onMenuClick, title }: HeaderProps) {
           })()}
         </div>
 
-        {/* Battery */}
+        {/* Battery — LFP 4S; "—" when firmware hasn't reported yet */}
         <div className={cn(
           "flex items-center gap-1.5 px-2 py-1 rounded-lg",
-          batteryLevel <= 20 ? "bg-status-error/10 animate-pulse" : "bg-dark-surface"
-        )}>
+          batteryKnown && batteryLevel! <= 20 ? "bg-status-error/10 animate-pulse" : "bg-dark-surface"
+        )}
+          title={batteryKnown ? `Pin LFP 4S: ${batteryLevel}%` : 'Chưa có dữ liệu pin'}
+        >
           <span className={getBatteryColor()}>
             {getBatteryIcon()}
           </span>
           <span className={cn(
             "text-sm font-medium",
             getBatteryColor()
-          )}>{batteryLevel}%</span>
+          )}>{batteryKnown ? `${batteryLevel}%` : '—'}</span>
         </div>
 
         {/* Connection Status */}
@@ -150,12 +157,12 @@ export function Header({ onMenuClick, title }: HeaderProps) {
           {isConnected ? (
             <>
               <Wifi className="w-4 h-4 text-status-success" />
-              <span className="text-sm text-status-success hidden sm:inline font-medium">Online</span>
+              <span className="text-sm text-status-success hidden sm:inline font-medium">Trực tuyến</span>
             </>
           ) : (
             <>
               <WifiOff className="w-4 h-4 text-status-error" />
-              <span className="text-sm text-status-error hidden sm:inline font-medium">Offline</span>
+              <span className="text-sm text-status-error hidden sm:inline font-medium">Mất kết nối</span>
             </>
           )}
         </div>

@@ -18,6 +18,10 @@ const GPSMapInner = dynamic(() => import('./GPSMapInner'), {
 
 interface GPSMapCardProps {
   gpsData: GPSData | null;
+  // Optional IMU heading (degrees, compass convention 0=N, CW positive). The
+  // robot marker rotates its directional arrow to this value, so the operator
+  // sees which way the robot is currently facing on the map.
+  heading?: number;
 }
 
 function fixQualityLabel(quality?: number): { label: string; variant: 'success' | 'warning' | 'danger' | 'default' } {
@@ -35,15 +39,24 @@ function fixQualityLabel(quality?: number): { label: string; variant: 'success' 
   }
 }
 
-export function GPSMapCard({ gpsData }: GPSMapCardProps) {
+export function GPSMapCard({ gpsData, heading }: GPSMapCardProps) {
   const hasFix = !!(
     gpsData?.connected &&
     typeof gpsData.latitude === 'number' &&
     typeof gpsData.longitude === 'number'
   );
+  // V5.12: 'network' source = Pi used IP-geolocation because the NEO-6M
+  // can't see satellites (indoor demo). 'hardware' = real GPS fix. We
+  // surface this with a clear badge so anyone glancing at the dashboard
+  // doesn't confuse a ~5 km network estimate with a real satellite lock.
+  const source = gpsData?.source ?? 'hardware';
+  const isNetwork = source === 'network';
   const fix = fixQualityLabel(gpsData?.fix_quality);
   const sats = gpsData?.satellites ?? 0;
   const hdop = gpsData?.hdop;
+  const netLocation = isNetwork
+    ? [gpsData?.network_city, gpsData?.network_country].filter(Boolean).join(', ')
+    : '';
 
   return (
     <Card variant="glow" padding="lg">
@@ -53,15 +66,23 @@ export function GPSMapCard({ gpsData }: GPSMapCardProps) {
           GPS Outdoor (OpenStreetMap)
         </CardTitle>
         <div className="flex items-center gap-2">
-          <Badge variant={fix.variant}>{fix.label}</Badge>
-          <Badge variant={sats >= 6 ? 'success' : sats >= 4 ? 'warning' : 'danger'}>
-            {sats} sats
-          </Badge>
+          {isNetwork ? (
+            <Badge variant="warning">
+              Mạng {netLocation ? `· ${netLocation}` : ''}
+            </Badge>
+          ) : (
+            <>
+              <Badge variant={fix.variant}>{fix.label}</Badge>
+              <Badge variant={sats >= 6 ? 'success' : sats >= 4 ? 'warning' : 'danger'}>
+                {sats} sats
+              </Badge>
+            </>
+          )}
         </div>
       </CardHeader>
       <CardContent>
         <div className="grid gap-4 lg:grid-cols-[1fr_240px]">
-          <GPSMapInner gpsData={gpsData} />
+          <GPSMapInner gpsData={gpsData} heading={heading} />
 
           <div className="space-y-3 text-sm">
             <InfoRow
