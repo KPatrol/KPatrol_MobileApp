@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -10,6 +10,8 @@ import {
   ShieldAlert,
   Loader2,
   Power,
+  Clock,
+  Lightbulb,
 } from 'lucide-react';
 import { useAlarmContext } from '@/providers/AlarmProvider';
 import { useMQTT } from '@/providers/MQTTProvider';
@@ -46,6 +48,71 @@ export function PeripheralPanel() {
   const [busy, setBusy] = useState<'on' | 'off' | 'toggle' | 'test' | null>(null);
 
   const robotId = selectedRobot?.id ?? null;
+
+  // V5.15c15 (2026-05-27): main-lamp daily auto-on schedule. Times are
+  // "HH:MM" 24-hour. We load the persisted value from /robots/:id/config
+  // once and keep a local form mirror so the operator can edit before
+  // hitting Save.
+  const [schedEnabled, setSchedEnabled] = useState(false);
+  const [schedStart, setSchedStart] = useState('18:00');
+  const [schedEnd, setSchedEnd] = useState('06:00');
+  const [schedBusy, setSchedBusy] = useState(false);
+  const [schedLoaded, setSchedLoaded] = useState(false);
+
+  useEffect(() => {
+    if (!robotId || schedLoaded) return;
+    let cancelled = false;
+    robotsApi
+      .getConfig(robotId)
+      .then((cfg) => {
+        if (cancelled || !cfg) return;
+        setSchedEnabled(Boolean(cfg.mainLightScheduleEnabled));
+        if (cfg.mainLightScheduleStart) setSchedStart(cfg.mainLightScheduleStart);
+        if (cfg.mainLightScheduleEnd) setSchedEnd(cfg.mainLightScheduleEnd);
+        setSchedLoaded(true);
+      })
+      .catch(() => {
+        /* swallow — UI just stays at defaults */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [robotId, schedLoaded]);
+
+  const saveSchedule = useCallback(async () => {
+    if (!robotId) return;
+    setSchedBusy(true);
+    try {
+      const res = await robotsApi.updateLightSchedule(robotId, {
+        enabled: schedEnabled,
+        start: schedStart,
+        end: schedEnd,
+      });
+      if (res?.ok) {
+        addToast({
+          type: 'success',
+          title: schedEnabled ? 'Đã lưu lịch trình' : 'Đã tắt lịch trình',
+          message: schedEnabled
+            ? `Bật đèn chính ${schedStart} → tắt ${schedEnd} hằng ngày`
+            : 'Đèn chính không tự bật theo giờ nữa',
+        });
+      } else {
+        addToast({
+          type: 'error',
+          title: 'Lưu lịch trình thất bại',
+          message: 'Vui lòng thử lại',
+        });
+      }
+    } catch (err: any) {
+      addToast({
+        type: 'error',
+        title: 'Lưu lịch trình thất bại',
+        message: err?.message ?? 'Lỗi không xác định',
+      });
+    } finally {
+      setSchedBusy(false);
+    }
+  }, [robotId, schedEnabled, schedStart, schedEnd, addToast]);
 
   const relayOn = Boolean(peripherals?.relay);
   const watchdogArmed = Boolean(peripherals?.watchdog_armed);
@@ -193,6 +260,71 @@ export function PeripheralPanel() {
             <ShieldAlert className="w-3.5 h-3.5" />
             Board phụ kiện đang offline — không gửi lệnh được.
           </div>
+        )}
+      </div>
+
+      {/* ── Lịch trình bật đèn chính (V5.15c15) ──────────────── */}
+      <div className="rounded-xl border border-dark-border bg-dark-card p-4">
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2">
+            <Clock className="w-4 h-4 text-amber-300" />
+            <span className="text-sm font-semibold text-dark-text">
+              Hẹn giờ tự động bật đèn chính
+            </span>
+          </div>
+          <label className="inline-flex items-center cursor-pointer">
+            <input
+              type="checkbox"
+              className="sr-only peer"
+              checked={schedEnabled}
+              onChange={(e) => setSchedEnabled(e.target.checked)}
+            />
+            <div className="w-9 h-5 bg-dark-border rounded-full peer peer-checked:bg-amber-500 transition-colors after:content-[''] after:absolute after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all relative after:left-0.5 after:top-0.5 peer-checked:after:translate-x-4" />
+          </label>
+        </div>
+        <p className="text-xs text-dark-muted mb-3 flex items-center gap-1.5">
+          <Lightbulb className="w-3.5 h-3.5" />
+          Pi kiểm tra giờ hệ thống mỗi 10 giây và tự bật/tắt đèn 12 V theo khung này.
+        </p>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="flex flex-col gap-1">
+            <span className="text-xs text-dark-muted">Bật lúc</span>
+            <input
+              type="time"
+              value={schedStart}
+              onChange={(e) => setSchedStart(e.target.value)}
+              disabled={!schedEnabled || schedBusy}
+              className="px-3 py-2 rounded-lg bg-dark-surface border border-dark-border text-dark-text text-sm font-mono focus:border-amber-400 focus:outline-none disabled:opacity-50"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-xs text-dark-muted">Tắt lúc</span>
+            <input
+              type="time"
+              value={schedEnd}
+              onChange={(e) => setSchedEnd(e.target.value)}
+              disabled={!schedEnabled || schedBusy}
+              className="px-3 py-2 rounded-lg bg-dark-surface border border-dark-border text-dark-text text-sm font-mono focus:border-amber-400 focus:outline-none disabled:opacity-50"
+            />
+          </label>
+        </div>
+        <button
+          type="button"
+          onClick={saveSchedule}
+          disabled={schedBusy || !robotId}
+          className={cn(
+            'mt-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-medium',
+            'bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors',
+            (schedBusy || !robotId) && 'opacity-50 cursor-not-allowed',
+          )}
+        >
+          {schedBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Clock className="w-4 h-4" />}
+          Lưu lịch trình
+        </button>
+        {schedEnabled && schedStart === schedEnd && (
+          <p className="mt-2 text-xs text-rose-300">
+            Giờ bật và giờ tắt giống nhau — lịch trình sẽ không kích hoạt.
+          </p>
         )}
       </div>
 

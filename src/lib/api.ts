@@ -415,6 +415,32 @@ export const robotsApi = {
       },
     );
   },
+
+  // V5.15c15 (2026-05-27): persist + push the daily auto-on schedule for
+  // the main 12 V lamp. Backend writes the three columns and publishes a
+  // retained MQTT payload so the Pi picks it up immediately and survives
+  // reboots.
+  async updateLightSchedule(
+    id: string,
+    body: { enabled: boolean; start?: string | null; end?: string | null },
+  ): Promise<{ ok: boolean; enabled: boolean; start: string | null; end: string | null } | null> {
+    return apiFetch<{ ok: boolean; enabled: boolean; start: string | null; end: string | null }>(
+      `/robots/${id}/light-schedule`,
+      {
+        method: 'PUT',
+        headers: authHeaders(),
+        body: JSON.stringify(body),
+      },
+    );
+  },
+
+  async getConfig(id: string): Promise<{
+    mainLightScheduleEnabled?: boolean;
+    mainLightScheduleStart?: string | null;
+    mainLightScheduleEnd?: string | null;
+  } | null> {
+    return apiFetch(`/robots/${id}/config`, { headers: authHeaders() });
+  },
 };
 
 export interface StreamTokenResponse {
