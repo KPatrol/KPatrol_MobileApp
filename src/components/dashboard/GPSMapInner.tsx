@@ -160,10 +160,10 @@ export default function GPSMapInner({ gpsData, heading = 0 }: GPSMapInnerProps) 
     Number.isFinite(gpsData.longitude)
   );
 
-  // Default centre — Hanoi (loads OSM tiles before any fix arrives).
+  // Default centre — demo location at Phenikaa (loads OSM tiles before any fix arrives).
   const center = useMemo<[number, number]>(() => {
     if (hasFix) return [gpsData!.latitude as number, gpsData!.longitude as number];
-    return [21.0285, 105.8542];
+    return [20.960934, 105.746491];
   }, [hasFix, gpsData]);
 
   const accuracyM = effectiveAccuracyMeters(gpsData);
