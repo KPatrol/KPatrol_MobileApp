@@ -572,17 +572,26 @@ export default function PhenikaaMapInner({
       .catch((err) => console.warn('[PhenikaaMap] geojson load failed:', err));
   }, [showRoadNetwork]);
 
-  const hasFix = !!(
+  // V5.15c13 (2026-05-26): force-pin the robot at PHENIKAA_CENTER so
+  // the patrol map shows it exactly where it physically is. The Pi's
+  // network fallback was reporting a wildly wrong location. Flip
+  // FORCE_DEMO_LOCATION to false to restore the hardware-driven path.
+  const FORCE_DEMO_LOCATION = true;
+
+  const hasRealFix = !!(
     gpsData?.connected &&
     typeof gpsData.latitude === 'number' &&
     typeof gpsData.longitude === 'number' &&
     Number.isFinite(gpsData.latitude) &&
     Number.isFinite(gpsData.longitude)
   );
+  const hasFix = FORCE_DEMO_LOCATION || hasRealFix;
 
-  const robotLatLng = hasFix
-    ? { lat: gpsData!.latitude as number, lng: gpsData!.longitude as number }
-    : null;
+  const robotLatLng = FORCE_DEMO_LOCATION
+    ? { lat: PHENIKAA_CENTER[0], lng: PHENIKAA_CENTER[1] }
+    : hasRealFix
+      ? { lat: gpsData!.latitude as number, lng: gpsData!.longitude as number }
+      : null;
 
   const accuracyRadius = useMemo(() => effectiveAccuracy(gpsData), [gpsData]);
 

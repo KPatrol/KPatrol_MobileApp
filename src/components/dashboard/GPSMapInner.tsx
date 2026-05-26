@@ -150,8 +150,19 @@ interface GPSMapInnerProps {
   heading?: number;       // imu yaw in degrees, compass convention (0=N, CW)
 }
 
+// V5.15c13 (2026-05-26): force the cockpit map to ALWAYS centre on the
+// surveyed demo coordinate. The Pi's NEO-6M can't lock indoors and the
+// ip-api fallback was reporting a Hanoi-centroid position several km
+// off — making the cockpit "lệch ra tận đâu". For the defence demo we
+// want a deterministic anchor point so the operator + audience see the
+// robot exactly where it physically is. Set to false to restore the
+// hardware-driven path.
+const FORCE_DEMO_LOCATION = true;
+const DEMO_LAT = 20.96068215441417;
+const DEMO_LNG = 105.74625670909883;
+
 export default function GPSMapInner({ gpsData, heading = 0 }: GPSMapInnerProps) {
-  const hasFix = !!(
+  const hasFix = FORCE_DEMO_LOCATION ? true : !!(
     gpsData &&
     gpsData.connected &&
     typeof gpsData.latitude === 'number' &&
@@ -160,10 +171,12 @@ export default function GPSMapInner({ gpsData, heading = 0 }: GPSMapInnerProps) 
     Number.isFinite(gpsData.longitude)
   );
 
-  // Default centre — demo location at Phenikaa (loads OSM tiles before any fix arrives).
+  // Centre + marker position. When FORCE_DEMO_LOCATION is on we ignore
+  // anything the Pi publishes and pin the marker at the demo coordinate.
   const center = useMemo<[number, number]>(() => {
+    if (FORCE_DEMO_LOCATION) return [DEMO_LAT, DEMO_LNG];
     if (hasFix) return [gpsData!.latitude as number, gpsData!.longitude as number];
-    return [20.960934, 105.746491];
+    return [DEMO_LAT, DEMO_LNG];
   }, [hasFix, gpsData]);
 
   const accuracyM = effectiveAccuracyMeters(gpsData);
