@@ -162,7 +162,10 @@ const DEMO_LAT = 20.96068215441417;
 const DEMO_LNG = 105.74625670909883;
 
 export default function GPSMapInner({ gpsData, heading = 0 }: GPSMapInnerProps) {
-  const hasFix = FORCE_DEMO_LOCATION ? true : !!(
+  // hasFix keeps the *real* gpsData-presence check — downstream code
+  // (trail, accuracy circle, marker tooltip) dereferences gpsData!.*
+  // when hasFix is true, so we must not force-true it.
+  const hasFix = !!(
     gpsData &&
     gpsData.connected &&
     typeof gpsData.latitude === 'number' &&
@@ -282,7 +285,7 @@ export default function GPSMapInner({ gpsData, heading = 0 }: GPSMapInnerProps) 
 
         <ScaleControl position="bottomleft" imperial={false} />
 
-        {hasFix && (
+        {(hasFix || FORCE_DEMO_LOCATION) && (
           <>
             <Recenter lat={center[0]} lng={center[1]} firstFix={firstFix} />
             <RecenterButton lat={center[0]} lng={center[1]} accuracyM={accuracyM} />
@@ -314,19 +317,23 @@ export default function GPSMapInner({ gpsData, heading = 0 }: GPSMapInnerProps) 
               <Popup>
                 <div className="text-xs font-mono leading-relaxed">
                   <div className="mb-1 text-sm font-bold text-cyan-700">
-                    {isNetwork ? `Vị trí (${tier === 'manual' ? 'thủ công' : tier === 'wifi' ? 'WiFi' : 'mạng'})` : 'Vệ tinh GPS'}
+                    {FORCE_DEMO_LOCATION
+                      ? 'Vị trí demo (cố định)'
+                      : isNetwork
+                        ? `Vị trí (${tier === 'manual' ? 'thủ công' : tier === 'wifi' ? 'WiFi' : 'mạng'})`
+                        : 'Vệ tinh GPS'}
                   </div>
-                  <div><strong>Lat:</strong> {gpsData!.latitude!.toFixed(6)}</div>
-                  <div><strong>Lon:</strong> {gpsData!.longitude!.toFixed(6)}</div>
+                  <div><strong>Lat:</strong> {center[0].toFixed(6)}</div>
+                  <div><strong>Lon:</strong> {center[1].toFixed(6)}</div>
                   <div><strong>Sai số:</strong> ±{accuracyM < 1000 ? `${accuracyM.toFixed(0)} m` : `${(accuracyM / 1000).toFixed(1)} km`}</div>
-                  {typeof gpsData!.altitude === 'number' && gpsData!.altitude !== 0 && (
-                    <div><strong>Độ cao:</strong> {gpsData!.altitude.toFixed(1)} m</div>
+                  {gpsData && typeof gpsData.altitude === 'number' && gpsData.altitude !== 0 && (
+                    <div><strong>Độ cao:</strong> {gpsData.altitude.toFixed(1)} m</div>
                   )}
-                  {!isNetwork && typeof gpsData!.satellites === 'number' && (
-                    <div><strong>Vệ tinh:</strong> {gpsData!.satellites}</div>
+                  {!isNetwork && gpsData && typeof gpsData.satellites === 'number' && (
+                    <div><strong>Vệ tinh:</strong> {gpsData.satellites}</div>
                   )}
-                  {isNetwork && gpsData!.network_city && (
-                    <div><strong>Khu vực:</strong> {gpsData!.network_city}{gpsData!.network_country ? `, ${gpsData!.network_country}` : ''}</div>
+                  {isNetwork && gpsData?.network_city && (
+                    <div><strong>Khu vực:</strong> {gpsData.network_city}{gpsData.network_country ? `, ${gpsData.network_country}` : ''}</div>
                   )}
                   <div className="mt-1"><strong>Hướng:</strong> {heading.toFixed(0)}°</div>
                 </div>
@@ -336,7 +343,7 @@ export default function GPSMapInner({ gpsData, heading = 0 }: GPSMapInnerProps) 
         )}
       </MapContainer>
 
-      {!hasFix && (
+      {!hasFix && !FORCE_DEMO_LOCATION && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-dark-bg/40 backdrop-blur-[1px]">
           <div className="rounded-lg bg-dark-card/90 px-4 py-3 text-center shadow-lg">
             <p className="font-medium text-dark-text">Chưa có tín hiệu GPS</p>

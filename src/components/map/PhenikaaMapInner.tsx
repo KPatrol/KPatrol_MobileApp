@@ -576,20 +576,24 @@ export default function PhenikaaMapInner({
   // the patrol map shows it exactly where it physically is. The Pi's
   // network fallback was reporting a wildly wrong location. Flip
   // FORCE_DEMO_LOCATION to false to restore the hardware-driven path.
+  //
+  // IMPORTANT: keep `hasFix` tied to the real gpsData presence —
+  // downstream code dereferences gpsData!.* when hasFix is true, so
+  // force-truing it would crash when gpsData is null. We only
+  // override `robotLatLng` (the rendered position).
   const FORCE_DEMO_LOCATION = true;
 
-  const hasRealFix = !!(
+  const hasFix = !!(
     gpsData?.connected &&
     typeof gpsData.latitude === 'number' &&
     typeof gpsData.longitude === 'number' &&
     Number.isFinite(gpsData.latitude) &&
     Number.isFinite(gpsData.longitude)
   );
-  const hasFix = FORCE_DEMO_LOCATION || hasRealFix;
 
   const robotLatLng = FORCE_DEMO_LOCATION
     ? { lat: PHENIKAA_CENTER[0], lng: PHENIKAA_CENTER[1] }
-    : hasRealFix
+    : hasFix
       ? { lat: gpsData!.latitude as number, lng: gpsData!.longitude as number }
       : null;
 
@@ -732,19 +736,21 @@ export default function PhenikaaMapInner({
             <Popup closeButton={false}>
               <div style={{ fontFamily: 'monospace', fontSize: 11, lineHeight: 1.5 }}>
                 <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4, color: '#67e8f9' }}>
-                  {isNetwork
-                    ? 'KPatrol · Vị trí thực'
-                    : 'KPatrol · Vệ tinh GPS'}
+                  {FORCE_DEMO_LOCATION
+                    ? 'KPatrol · Vị trí demo (cố định)'
+                    : isNetwork
+                      ? 'KPatrol · Vị trí thực'
+                      : 'KPatrol · Vệ tinh GPS'}
                 </div>
-                <div>Lat: {gpsData!.latitude!.toFixed(6)}</div>
-                <div>Lon: {gpsData!.longitude!.toFixed(6)}</div>
+                <div>Lat: {robotLatLng.lat.toFixed(6)}</div>
+                <div>Lon: {robotLatLng.lng.toFixed(6)}</div>
                 <div>Sai số: ±{accuracyRadius < 1000 ? `${accuracyRadius.toFixed(0)} m` : `${(accuracyRadius / 1000).toFixed(1)} km`}</div>
                 <div>Hướng: {heading.toFixed(0)}°</div>
-                {!isNetwork && typeof gpsData!.satellites === 'number' && (
-                  <div>Vệ tinh: {gpsData!.satellites}</div>
+                {!isNetwork && gpsData && typeof gpsData.satellites === 'number' && (
+                  <div>Vệ tinh: {gpsData.satellites}</div>
                 )}
-                {isNetwork && gpsData!.network_city && (
-                  <div>Khu vực: {gpsData!.network_city}{gpsData!.network_country ? `, ${gpsData!.network_country}` : ''}</div>
+                {isNetwork && gpsData?.network_city && (
+                  <div>Khu vực: {gpsData.network_city}{gpsData.network_country ? `, ${gpsData.network_country}` : ''}</div>
                 )}
               </div>
             </Popup>
