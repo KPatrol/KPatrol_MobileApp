@@ -12,6 +12,7 @@ import {
   Power,
 } from 'lucide-react';
 import { useAlarmContext } from '@/providers/AlarmProvider';
+import { useMQTT } from '@/providers/MQTTProvider';
 import { useRobotContext } from '@/providers/RobotProvider';
 import { useToast } from '@/components/ui/Toast';
 import { robotsApi } from '@/lib/api';
@@ -41,6 +42,7 @@ export function PeripheralPanel() {
   const { peripherals } = useAlarmContext();
   const { selectedRobot } = useRobotContext();
   const { addToast } = useToast();
+  const { sendNavCommand } = useMQTT();
   const [busy, setBusy] = useState<'on' | 'off' | 'toggle' | 'test' | null>(null);
 
   const robotId = selectedRobot?.id ?? null;
@@ -158,7 +160,20 @@ export function PeripheralPanel() {
             <button
               type="button"
               disabled={!connected || busy !== null}
-              onClick={() => sendRelay('off')}
+              onClick={async () => {
+                // V5.15c14 (2026-05-26): silence the WHOLE alarm chain, not
+                // just the periph hub relay. clear_emergency fires the Pi's
+                // AlertActuator.clear() which:
+                //  • resets the internal light/buzzer state machine, so
+                //    the next fire/person rule fire actually re-emits
+                //  • sends LP:OFF + BUZZ:OFF to the S3 motor
+                //  • releases the D1 R32 relay (via periph_relay hook)
+                // Without this, pressing TẮT only flipped the relay off —
+                // S3 kept beeping/blinking on the latched SOS pattern
+                // because actuator state was still 'buzzer=ALARM'.
+                sendNavCommand('MANUAL', { action: 'clear_emergency' });
+                await sendRelay('off');
+              }}
               className={cn(
                 'inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium',
                 'border transition-colors min-h-[36px]',

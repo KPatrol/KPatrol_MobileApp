@@ -9,6 +9,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useAlarmContext } from '@/providers/AlarmProvider';
+import { useMQTT } from '@/providers/MQTTProvider';
 import { useRobotContext } from '@/providers/RobotProvider';
 import { useToast } from '@/components/ui/Toast';
 import { robotsApi } from '@/lib/api';
@@ -36,6 +37,7 @@ export function PeripheralRail() {
   const { peripherals } = useAlarmContext();
   const { selectedRobot } = useRobotContext();
   const { addToast } = useToast();
+  const { sendNavCommand } = useMQTT();
   const [busy, setBusy] = useState<'on' | 'off' | null>(null);
 
   const robotId = selectedRobot?.id ?? null;
@@ -149,7 +151,12 @@ export function PeripheralRail() {
           </button>
           <button
             type="button"
-            onClick={() => sendRelay('off')}
+            onClick={async () => {
+              // V5.15c14: clear the full alarm chain (S3 light/buzzer +
+              // actuator state + periph relay). See PeripheralPanel comment.
+              sendNavCommand('MANUAL', { action: 'clear_emergency' });
+              await sendRelay('off');
+            }}
             disabled={!connected || busy !== null}
             className={cn(
               'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold',
