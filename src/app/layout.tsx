@@ -10,6 +10,7 @@ import { I18nProvider } from '@/lib/i18n';
 import { ServiceWorkerRegister } from '@/components/ServiceWorkerRegister';
 import { RootErrorBoundary } from '@/components/RootErrorBoundary';
 import { GlobalAutoCancelFAB } from '@/components/layout/GlobalAutoCancelFAB';
+import { AlarmStopFAB } from '@/components/layout/AlarmStopFAB';
 
 export const metadata: Metadata = {
   title: 'K-Patrol Control',
@@ -71,6 +72,12 @@ export default function RootLayout({
                             the operator can abort line-follow / patrol
                             from any view, not just the cockpit. */}
                         <GlobalAutoCancelFAB />
+                        {/* V5.15c17: prominent red "TẮT CẢNH BÁO" button
+                            that surfaces whenever the warning light,
+                            buzzer, or D1 R32 lamp+horn relay is active.
+                            Single-tap silences everything via
+                            clear_emergency + periph RELAY:OFF. */}
+                        <AlarmStopFAB />
                       </AlarmProvider>
                     </ToastProvider>
                   </MQTTProvider>
