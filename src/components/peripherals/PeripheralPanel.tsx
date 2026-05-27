@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -114,16 +114,49 @@ export function PeripheralPanel() {
     }
   }, [robotId, schedEnabled, schedStart, schedEnd, addToast]);
 
-  const relayOn = Boolean(peripherals?.relay);
   const watchdogArmed = Boolean(peripherals?.watchdog_armed);
   const connected = Boolean(peripherals?.connected);
   const tempC = peripherals?.temperature_c ?? null;
   const humi = peripherals?.humidity_pct ?? null;
   const dhtOff = Boolean(peripherals?.dht_disabled);
 
+  // V5.15c18 (2026-05-27): intent lock for the relay button. The user
+  // reported the relay UI "đóng mở liên tục" — pressing TẮT immediately
+  // followed by a stale Pi state push (relay=true) reverted the toggle.
+  // We now hold the operator's last intent for 3 s and only release it
+  // once the Pi confirms a state that matches, OR the timeout expires.
+  // Same trick the MQTTProvider uses for navMode (`intentUntilRef`).
+  const [intentRelay, setIntentRelay] = useState<boolean | null>(null);
+  const intentUntilRef = useRef<number>(0);
+  useEffect(() => {
+    if (intentRelay === null) return;
+    // Confirmed by server → release intent
+    if (peripherals && peripherals.relay === intentRelay) {
+      setIntentRelay(null);
+      return;
+    }
+    const now = Date.now();
+    if (now >= intentUntilRef.current) {
+      setIntentRelay(null);
+    } else {
+      const t = setTimeout(() => setIntentRelay(null), intentUntilRef.current - now);
+      return () => clearTimeout(t);
+    }
+  }, [peripherals?.relay, intentRelay]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Show optimistic state while intent is live; otherwise mirror Pi exactly.
+  const relayOn = intentRelay !== null ? intentRelay : Boolean(peripherals?.relay);
+
   const sendRelay = useCallback(
     async (state: 'on' | 'off' | 'toggle' | 'test') => {
       if (!robotId) return;
+      // Lock UI to user's intent for 3 s so the button doesn't flicker
+      // back while the Pi command round-trips through broker → Pi →
+      // MCU → broker → backend → Socket.IO.
+      if (state === 'on' || state === 'off') {
+        setIntentRelay(state === 'on');
+        intentUntilRef.current = Date.now() + 3000;
+      }
       setBusy(state);
       try {
         const res = await robotsApi.peripheralCommand(robotId, {
@@ -131,6 +164,9 @@ export function PeripheralPanel() {
           state,
         });
         if (!res?.ok) {
+          // Failed to send → release the optimistic intent immediately
+          // so the UI doesn't lie to the operator.
+          setIntentRelay(null);
           addToast({
             type: 'error',
             title: 'Không gửi được lệnh',
@@ -138,6 +174,7 @@ export function PeripheralPanel() {
           });
         }
       } catch (err: any) {
+        setIntentRelay(null);
         addToast({
           type: 'error',
           title: 'Lệnh relay thất bại',

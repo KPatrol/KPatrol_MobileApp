@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -42,15 +42,38 @@ export function PeripheralRail() {
 
   const robotId = selectedRobot?.id ?? null;
   const connected = Boolean(peripherals?.connected);
-  const relayOn = Boolean(peripherals?.relay);
   const watchdogArmed = Boolean(peripherals?.watchdog_armed);
   const tempC = peripherals?.temperature_c ?? null;
   const humi = peripherals?.humidity_pct ?? null;
   const dhtOff = Boolean(peripherals?.dht_disabled);
 
+  // V5.15c18: intent lock — see comment in PeripheralPanel for full
+  // rationale. Same race fix here so the cockpit widget doesn't flicker
+  // back to the previous state after a TẮT press.
+  const [intentRelay, setIntentRelay] = useState<boolean | null>(null);
+  const intentUntilRef = useRef<number>(0);
+  useEffect(() => {
+    if (intentRelay === null) return;
+    if (peripherals && peripherals.relay === intentRelay) {
+      setIntentRelay(null);
+      return;
+    }
+    const now = Date.now();
+    if (now >= intentUntilRef.current) {
+      setIntentRelay(null);
+    } else {
+      const t = setTimeout(() => setIntentRelay(null), intentUntilRef.current - now);
+      return () => clearTimeout(t);
+    }
+  }, [peripherals?.relay, intentRelay]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const relayOn = intentRelay !== null ? intentRelay : Boolean(peripherals?.relay);
+
   const sendRelay = useCallback(
     async (state: 'on' | 'off') => {
       if (!robotId) return;
+      setIntentRelay(state === 'on');
+      intentUntilRef.current = Date.now() + 3000;
       setBusy(state);
       try {
         const res = await robotsApi.peripheralCommand(robotId, {
@@ -58,6 +81,7 @@ export function PeripheralRail() {
           state,
         });
         if (!res?.ok) {
+          setIntentRelay(null);
           addToast({
             type: 'error',
             title: 'Không gửi được lệnh',
@@ -65,6 +89,7 @@ export function PeripheralRail() {
           });
         }
       } catch (err: any) {
+        setIntentRelay(null);
         addToast({
           type: 'error',
           title: 'Lệnh relay thất bại',

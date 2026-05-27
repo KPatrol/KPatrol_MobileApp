@@ -93,10 +93,25 @@ export function RobotProvider({ children }: { children: ReactNode }) {
     dispatch({ type: 'LOADING' });
     const robots = await robotsApi.getAll();
 
-    // Restore previously selected robot
+    // V5.15c17 (2026-05-27): auto-select the first robot when no
+    // previously-saved selection matches. Without this the operator
+    // had to manually pick KPATROL-001 from the dropdown every time
+    // they logged in on a new device, leaving the dashboard empty for
+    // a few clicks. Priority:
+    //   1. localStorage savedId still exists in the list → restore it
+    //   2. Otherwise → first robot owned by the user (alphabetical
+    //      isn't guaranteed but backend returns by createdAt DESC so
+    //      the most recent robot wins, which is the right default for
+    //      single-robot operators)
     const savedId = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
-    const selected = savedId ? (robots.find((r) => r.id === savedId) ?? null) : null;
-    if (selected) setActiveRobotSerial(selected.serialNumber);
+    const fromSaved = savedId ? robots.find((r) => r.id === savedId) ?? null : null;
+    const selected = fromSaved ?? (robots.length > 0 ? robots[0] : null);
+    if (selected) {
+      setActiveRobotSerial(selected.serialNumber);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, selected.id);
+      }
+    }
 
     dispatch({ type: 'SET_ROBOTS', robots, selected });
   };
