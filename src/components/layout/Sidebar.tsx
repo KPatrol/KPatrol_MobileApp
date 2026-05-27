@@ -154,10 +154,13 @@ export function Sidebar({ currentView, onViewChange, isOpen, onClose }: SidebarP
 
   return (
     <>
-      {/* Mobile Overlay */}
+      {/* Mobile Overlay
+          V5.15c16 (2026-05-27): bump z-index above Leaflet map controls
+          (which sit at z-1000 by default) so the dashboard's GPS map
+          doesn't punch through the sidebar on iPhone. */}
       {isOpen && (
         <div
-          className="fixed inset-0 bg-slate-950/70 backdrop-blur-md z-40 md:hidden"
+          className="fixed inset-0 bg-slate-950/70 backdrop-blur-md z-[9990] md:hidden"
           onClick={onClose}
         />
       )}
@@ -165,7 +168,7 @@ export function Sidebar({ currentView, onViewChange, isOpen, onClose }: SidebarP
       {/* Sidebar */}
       <aside
         className={cn(
-          'fixed md:static inset-y-0 left-0 z-50',
+          'fixed md:static inset-y-0 left-0 z-[9999] md:z-50',
           'w-72 flex flex-col overflow-hidden',
           'bg-slate-950/85 backdrop-blur-xl',
           'border-r border-cyan-500/15',
