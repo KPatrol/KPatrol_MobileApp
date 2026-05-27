@@ -317,11 +317,9 @@ export default function GPSMapInner({ gpsData, heading = 0 }: GPSMapInnerProps) 
               <Popup>
                 <div className="text-xs font-mono leading-relaxed">
                   <div className="mb-1 text-sm font-bold text-cyan-700">
-                    {FORCE_DEMO_LOCATION
-                      ? 'Vị trí demo (cố định)'
-                      : isNetwork
-                        ? `Vị trí (${tier === 'manual' ? 'thủ công' : tier === 'wifi' ? 'WiFi' : 'mạng'})`
-                        : 'Vệ tinh GPS'}
+                    {isNetwork
+                      ? `Vị trí (${tier === 'manual' ? 'thủ công' : tier === 'wifi' ? 'WiFi' : 'mạng'})`
+                      : 'Vệ tinh GPS'}
                   </div>
                   <div><strong>Lat:</strong> {center[0].toFixed(6)}</div>
                   <div><strong>Lon:</strong> {center[1].toFixed(6)}</div>

@@ -736,11 +736,9 @@ export default function PhenikaaMapInner({
             <Popup closeButton={false}>
               <div style={{ fontFamily: 'monospace', fontSize: 11, lineHeight: 1.5 }}>
                 <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4, color: '#67e8f9' }}>
-                  {FORCE_DEMO_LOCATION
-                    ? 'KPatrol · Vị trí demo (cố định)'
-                    : isNetwork
-                      ? 'KPatrol · Vị trí thực'
-                      : 'KPatrol · Vệ tinh GPS'}
+                  {isNetwork
+                    ? 'KPatrol · Vị trí thực'
+                    : 'KPatrol · Vệ tinh GPS'}
                 </div>
                 <div>Lat: {robotLatLng.lat.toFixed(6)}</div>
                 <div>Lon: {robotLatLng.lng.toFixed(6)}</div>

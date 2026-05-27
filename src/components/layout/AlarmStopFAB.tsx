@@ -23,14 +23,27 @@
  *        → backend → MQTT → D1 R32 RELAY:OFF as belt-and-braces in case
  *          the actuator was never engaged (manual override path).
  */
-import { useCallback, useState } from 'react';
+import { useState } from 'react';
 import { BellOff, Loader2 } from 'lucide-react';
+import { useAuth } from '@/hooks/useAuth';
 import { useMQTT } from '@/providers/MQTTProvider';
 import { useAlarmContext } from '@/providers/AlarmProvider';
 import { useRobotContext } from '@/providers/RobotProvider';
 import { robotsApi } from '@/lib/api';
 
 export function AlarmStopFAB() {
+  // V5.15c17: skip ALL downstream provider reads until the operator is
+  // logged in. Mounting at root layout means the login page sees this
+  // component too, and pulling lightState / peripherals from inside
+  // providers that haven't hydrated yet was triggering a re-mount
+  // cycle on the login screen — the operator couldn't even finish
+  // typing the password before the inputs cleared.
+  const { isAuthenticated } = useAuth();
+  if (!isAuthenticated) return null;
+  return <AlarmStopFABInner />;
+}
+
+function AlarmStopFABInner() {
   const { lightState, buzzerPattern, lightPattern, sendNavCommand, isConnected } = useMQTT();
   const { peripherals } = useAlarmContext();
   const { selectedRobot } = useRobotContext();
