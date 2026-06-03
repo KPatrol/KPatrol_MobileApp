@@ -200,7 +200,7 @@ cp .env.example .env.local
 #   NEXT_PUBLIC_API_URL=http://localhost:4000
 #   NEXT_PUBLIC_WS_URL=ws://localhost:4000
 #   NEXT_PUBLIC_MQTT_BROKER=wss://localhost:8084/mqtt
-#   NEXT_PUBLIC_MQTT_USERNAME=alphaasimov2024
+#   NEXT_PUBLIC_MQTT_USERNAME=<MQTT_USERNAME>
 #   NEXT_PUBLIC_MQTT_PASSWORD=...
 #   NEXT_PUBLIC_SUPPORT_EMAIL=khoa.vu@alphaasimov.com
 

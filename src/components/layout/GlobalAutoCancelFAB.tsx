@@ -27,11 +27,30 @@ const MODE_LABEL_VI: Record<string, string> = {
 };
 
 export function GlobalAutoCancelFAB() {
-  const { navMode, sendNavCommand, isConnected } = useMQTT();
+  const { navMode, sendNavCommand, sendGpsRoute, sendCommand, isConnected } = useMQTT();
   const active = !!navMode && navMode !== 'MANUAL';
   if (!active) return null;
 
   const label = MODE_LABEL_VI[navMode] ?? navMode;
+
+  // V5.15c11 (2026-05-26): the old implementation only sent
+  // sendNavCommand('MANUAL'), which is necessary but NOT sufficient:
+  //   - In AUTO_GPS_WAYPOINT, the Pi's GPS sequencer is a separate task —
+  //     it keeps publishing waypoint commands until it receives
+  //     `gps_route:stop`. Without that, the robot still moves toward the
+  //     next point even though navMode flipped to MANUAL in the UI.
+  //   - The motor controller buffer also holds the last F/L/R command for
+  //     ~200ms; pushing 'S' immediately halts wheels instead of waiting
+  //     for the Pi to issue its own stop after the FSM transitions.
+  // So we now fire all three commands back-to-back, in this order:
+  //   1. `gps_route:stop` (idempotent for non-GPS modes, so always safe)
+  //   2. `S` motor stop (immediate hardware halt)
+  //   3. `MANUAL` nav mode (FSM transition + provider intent lock)
+  const handleStop = () => {
+    if (navMode === 'AUTO_GPS_WAYPOINT') sendGpsRoute('stop');
+    sendCommand('S');
+    sendNavCommand('MANUAL');
+  };
 
   return (
     <div className="fixed inset-x-0 bottom-6 z-[9000] flex justify-center pointer-events-none">
@@ -45,7 +64,7 @@ export function GlobalAutoCancelFAB() {
         <button
           type="button"
           disabled={!isConnected}
-          onClick={() => sendNavCommand('MANUAL')}
+          onClick={handleStop}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-500/85 text-white text-xs sm:text-sm font-black uppercase tracking-wider ring-1 ring-red-400/80 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed transition"
           title="Dừng chế độ tự hành"
         >

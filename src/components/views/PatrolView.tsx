@@ -37,7 +37,10 @@ const TABS: TabSpec[] = [
 ];
 
 export function PatrolView() {
-  const [tab, setTab] = useState<Tab>('coverage');
+  // V5.15c11 (2026-05-26): default landing tab is the GPS route map — the
+  // demo location at Phenikaa is the showcase entry-point, so the operator
+  // opens the page straight into it instead of the abstract Coverage panel.
+  const [tab, setTab] = useState<Tab>('route');
 
   return (
     <div className="md:h-full flex flex-col gap-3 md:gap-4 md:min-h-0">

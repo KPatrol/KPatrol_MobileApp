@@ -19,7 +19,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuthContext } from '@/providers/AuthProvider';
 
 const features = [
   { icon: Radio,    label: 'Điều khiển thời gian thực', desc: 'MQTT WebSocket · độ trễ < 50 ms' },
@@ -36,7 +36,7 @@ const stats = [
 
 export default function LoginPage() {
   const router = useRouter();
-  const { login, isLoading } = useAuth();
+  const { login, isLoading } = useAuthContext();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
