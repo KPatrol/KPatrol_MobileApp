@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/Button';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuthContext } from '@/providers/AuthProvider';
 
 const onboardSteps = [
   { step: 1, title: 'Đăng ký tài khoản', desc: 'Điền thông tin cơ bản' },
@@ -37,7 +37,7 @@ const benefits = [
 
 export default function RegisterPage() {
   const router = useRouter();
-  const { register, isLoading } = useAuth();
+  const { register, isLoading } = useAuthContext();
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');

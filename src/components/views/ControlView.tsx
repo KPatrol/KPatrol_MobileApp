@@ -114,23 +114,25 @@ export function ControlView() {
       return;
     }
     setDemoActive(true);
-    // Sequence — adjust durations to taste. Each step uses joystick-grade
-    // F/R/L speeds (200 / 180) which we already verified move the robot
-    // reliably on the demo floor.
+    // V5.15c11 (2026-05-26): square trajectory — 4 forward segments at 5s
+    // each + 4 right turns @ ~90°. Replaces the older Z-shaped 2s sequence
+    // so the autonomy demo traces a clean closed loop and ends back at the
+    // start point. Each leg uses joystick-grade speeds (200 fwd / 180 rot)
+    // already verified on the demo floor.
     type Step = { at: number; cmd: 'F' | 'B' | 'L' | 'R' | 'S'; spd: number };
-    const steps: Step[] = [
-      { at:     0, cmd: 'F', spd: 200 },   // forward 2 s
-      { at:  2000, cmd: 'S', spd: 0   },
-      { at:  2500, cmd: 'R', spd: 180 },   // rotate right ~1 s
-      { at:  3500, cmd: 'S', spd: 0   },
-      { at:  4000, cmd: 'F', spd: 200 },   // forward 2 s
-      { at:  6000, cmd: 'S', spd: 0   },
-      { at:  6500, cmd: 'L', spd: 180 },   // rotate left ~1 s (face start)
-      { at:  7500, cmd: 'S', spd: 0   },
-      { at:  8000, cmd: 'F', spd: 200 },   // forward 2 s
-      { at: 10000, cmd: 'S', spd: 0   },
-      // Final stop + flag clear.
-    ];
+    const LEG_MS = 5000;   // forward each side: 5 s
+    const TURN_MS = 1000;  // right turn ~90°: 1 s @ PWM 180
+    const SETTLE = 500;    // stop settle between forward and turn
+    const sideTotal = LEG_MS + SETTLE + TURN_MS + SETTLE; // 7000 ms per side
+    const steps: Step[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const t0 = i * sideTotal;
+      steps.push({ at: t0,                                   cmd: 'F', spd: 200 });
+      steps.push({ at: t0 + LEG_MS,                          cmd: 'S', spd: 0   });
+      steps.push({ at: t0 + LEG_MS + SETTLE,                 cmd: 'R', spd: 180 });
+      steps.push({ at: t0 + LEG_MS + SETTLE + TURN_MS,       cmd: 'S', spd: 0   });
+    }
+    const totalMs = 4 * sideTotal; // 28 000 ms total square traverse
     steps.forEach(({ at, cmd, spd }) => {
       const t = setTimeout(() => {
         const rc = robotControlRef.current;
@@ -148,7 +150,7 @@ export function ControlView() {
     const cleanup = setTimeout(() => {
       demoTimersRef.current = [];
       setDemoActive(false);
-    }, 10500);
+    }, totalMs + 500);
     demoTimersRef.current.push(cleanup);
   }, [cancelDemo]);
 
@@ -1344,7 +1346,7 @@ function ActionsRail({
           </span>
         )}
       </div>
-      <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+      <div className="grid grid-cols-6 gap-1 sm:gap-1.5">
         {buttons.map((b) => (
           <button
             key={b.key}
@@ -1353,7 +1355,7 @@ function ActionsRail({
             title={b.disabled ? b.disabledHint : b.label}
             aria-disabled={b.disabled}
             className={cn(
-              'group relative flex flex-col items-center justify-center gap-0.5 sm:gap-1 py-2.5 sm:py-3 md:py-3.5 rounded-xl ring-1 transition-all',
+              'group relative flex flex-col items-center justify-center gap-0.5 sm:gap-1 py-2 sm:py-2.5 md:py-3 rounded-xl ring-1 transition-all',
               b.disabled
                 ? 'bg-slate-900/40 ring-slate-800/40 text-slate-600 cursor-not-allowed opacity-50'
                 : cn(

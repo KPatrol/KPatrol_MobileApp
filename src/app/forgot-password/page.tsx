@@ -13,10 +13,10 @@ import {
   Send
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuthContext } from '@/providers/AuthProvider';
 
 export default function ForgotPasswordPage() {
-  const { forgotPassword, isLoading } = useAuth();
+  const { forgotPassword, isLoading } = useAuthContext();
   
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');

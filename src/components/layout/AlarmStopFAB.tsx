@@ -25,20 +25,20 @@
  */
 import { useState } from 'react';
 import { BellOff, Loader2 } from 'lucide-react';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuthContext } from '@/providers/AuthProvider';
 import { useMQTT } from '@/providers/MQTTProvider';
 import { useAlarmContext } from '@/providers/AlarmProvider';
 import { useRobotContext } from '@/providers/RobotProvider';
 import { robotsApi } from '@/lib/api';
 
 export function AlarmStopFAB() {
-  // V5.15c17: skip ALL downstream provider reads until the operator is
-  // logged in. Mounting at root layout means the login page sees this
-  // component too, and pulling lightState / peripherals from inside
-  // providers that haven't hydrated yet was triggering a re-mount
-  // cycle on the login screen — the operator couldn't even finish
-  // typing the password before the inputs cleared.
-  const { isAuthenticated } = useAuth();
+  // V5.15c17/c19: skip ALL downstream provider reads until the operator is
+  // logged in. Must call useAuthContext (shared state) — NOT useAuth (hook
+  // that creates its own state). useAuth here spawned a parallel auth
+  // instance with its own initAuth + 401 handler, racing the real
+  // AuthProvider and occasionally firing logout() → window.location.href,
+  // which is exactly the "restart loop" the operator was seeing on login.
+  const { isAuthenticated } = useAuthContext();
   if (!isAuthenticated) return null;
   return <AlarmStopFABInner />;
 }
